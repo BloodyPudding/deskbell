@@ -1,0 +1,125 @@
+// Чистые проверки и разбор текста: без сети и без Telegram, поэтому легко тестируются.
+
+/** Обрезка без разрыва суррогатной пары: половинка эмодзи — невалидный UTF-8 для Telegram. */
+export function cut(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const code = s.charCodeAt(n - 1);
+  return s.slice(0, code >= 0xd800 && code <= 0xdbff ? n - 1 : n);
+}
+
+const WEEKDAYS = /понедельник|вторник|\bсред[ауы]\b|четверг|пятниц|суббот|воскресень/gi;
+const LINKS = /https?:\/\/\S+|@\w{4,}|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ru|com|net|org|io|me|app|dev|рф)\b\S*/gi;
+// Числа из двух и более цифр, а также одна цифра рядом со временем или деньгами («в 5 вечера», «3 тыс»).
+const NUMBERS = /\d[\d\s.,:]*\d|\d(?=\s*(?:час|вечера|утра|дня|ночи|руб|₽|р\b|тыс|к\b|\$|€|%))/gi;
+
+const squash = (s: string) => s.replace(/\s+/g, '').replace(/[.,:]+$/, '');
+
+/**
+ * Числа, ссылки, @упоминания и дни недели из ответа, которых нет ни в сообщениях собеседника, ни в заметках владельца.
+ * Модель такое выдумывает уверенно, а уходит оно под именем владельца: такой ответ код задерживает сам, что бы модель ни думала.
+ * Числа прописью («пятьсот рублей») эта проверка не ловит: от них защищает промпт и режим черновиков.
+ */
+export function inventedClaims(reply: string, known: string): string[] {
+  const knownLower = known.toLowerCase();
+  const knownSquashed = squash(knownLower).replace(/\s+/g, '');
+  const knownNumbers = knownLower.replace(/\s+/g, '');
+  const claims: string[] = [];
+
+  for (const m of reply.match(NUMBERS) ?? []) {
+    const token = squash(m);
+    if (token && !knownNumbers.includes(token) && !knownSquashed.includes(token)) claims.push(m.trim());
+  }
+  for (const m of reply.match(LINKS) ?? []) {
+    const token = m.toLowerCase().replace(/[.,;:!?)»]+$/, '');
+    if (!knownLower.includes(token)) claims.push(m);
+  }
+  for (const m of reply.match(WEEKDAYS) ?? []) {
+    // Сравниваем по основе слова: «во вторник» в ответе и «вторник» в вопросе — одно и то же.
+    const stem = m.toLowerCase().slice(0, 5);
+    if (!knownLower.includes(stem)) claims.push(m);
+  }
+  return [...new Set(claims)];
+}
+
+/** Модель иногда выдаёт инструкции из промпта в ответ. Проверяем кусками по 30 символов длинных строк. */
+export function leaksPrompt(reply: string, instructions: string, probe = 30): boolean {
+  return instructions
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length >= probe)
+    .some((line) => reply.includes(line.slice(0, probe)));
+}
+
+// ——— Время ———
+
+interface Window {
+  from: number;
+  to: number;
+}
+
+export function parseWindow(spec: string | undefined): Window | null {
+  const m = spec?.match(/^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/);
+  if (!m) return null;
+  const [h1, m1, h2, m2] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (h1 > 23 || h2 > 23 || m1 > 59 || m2 > 59) return null;
+  return { from: h1 * 60 + m1, to: h2 * 60 + m2 };
+}
+
+/** Минуты от полуночи в часовом поясе владельца. */
+export function minutesOfDay(now: Date, timezone: string): number {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const h = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const m = Number(parts.find((p) => p.type === 'minute')?.value ?? 0);
+  return h * 60 + m;
+}
+
+/** Попадает ли момент в окно «23:00-08:00». Окно может переходить через полночь. */
+export function inQuietHours(spec: string | undefined, now: Date, timezone: string): boolean {
+  const w = parseWindow(spec);
+  if (!w) return false;
+  const t = minutesOfDay(now, timezone);
+  return w.from <= w.to ? t >= w.from && t < w.to : t >= w.from || t < w.to;
+}
+
+/** «среда, 10 декабря 2026 г. в 14:05»: чтобы модель не гадала дату. */
+export function describeNow(now: Date, timezone: string): string {
+  return new Intl.DateTimeFormat('ru-RU', {
+    timeZone: timezone,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(now);
+}
+
+/** Текст вида «на встрече до 18:30» → текст и момент, когда статус кончается. */
+export function parseUntil(text: string, now: Date, timezone: string): { text: string; until?: number } {
+  const m = text.match(/^(.*?)\s+до\s+(\d{1,2})[:.](\d{2})\s*$/is);
+  if (!m) return { text: text.trim() };
+  const h = Number(m[2]);
+  const min = Number(m[3]);
+  if (h > 23 || min > 59) return { text: text.trim() };
+  const nowMin = minutesOfDay(now, timezone);
+  let delta = h * 60 + min - nowMin;
+  if (delta <= 0) delta += 24 * 60;
+  // Секунды обнуляем: «до 18:30» значит ровно 18:30.
+  const base = now.getTime() - (now.getTime() % 60_000);
+  return { text: (m[1] ?? '').trim(), until: base + delta * 60_000 };
+}
+
+// ——— Отправка ———
+
+/** Ответ из нескольких мыслей уходит несколькими короткими сообщениями, как пишут люди. Не больше трёх. */
+export function splitBurst(reply: string, max = 3): string[] {
+  const parts = reply.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length <= max) return parts;
+  return [...parts.slice(0, max - 1), parts.slice(max - 1).join('\n\n')];
+}
+
+/** Сколько «печатает…» перед сообщением такой длины. */
+export function typingMs(text: string): number {
+  return Math.min(4000, 700 + text.length * 35);
+}

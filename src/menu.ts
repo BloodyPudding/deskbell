@@ -1,0 +1,236 @@
+// Главное меню владельца: всё управление кнопками. Текст бот просит только там, где без него нельзя
+// (статус, заметка, имя модели, правка черновика): после нажатия кнопки он сам спрашивает.
+import type { Composer, Context } from 'grammy';
+import { InlineKeyboard } from 'grammy';
+import { appendFact } from './facts.ts';
+import { cut, describeNow, inQuietHours, parseUntil, parseWindow } from './checks.ts';
+import { getBusy, getModels, getSpeakAs, globalMode, notifyOwner } from './app.ts';
+import type { Deps } from './app.ts';
+import { digestText } from './digest.ts';
+import { draftKeyboard, draftText } from './drafts.ts';
+import { addModels, chainSig, keyStatus, modelsView, registerModels } from './models-cmd.ts';
+import { registerPanel } from './panel.ts';
+import type { Mode } from './config.ts';
+
+export type AwaitType = 'busy' | 'fact' | 'model' | 'edit';
+
+const MODE_NAME: Record<Mode, string> = { auto: 'сам отвечаю там, где безопасно', draft: 'всё приношу черновиком', off: 'выключен' };
+
+const backKb = () => new InlineKeyboard().text('⬅️ В меню', 'n:main');
+
+export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
+  const busy = getBusy(d);
+  const drafts = d.store.pendingDrafts().length;
+  const notes = d.store.openNotes().length;
+  const count = (n: number) => (n ? ` (${n})` : '');
+  const kb = new InlineKeyboard()
+    .text('🎚 Режим', 'n:mode')
+    .text('🚦 Статус', 'n:busy')
+    .row()
+    .text('📒 Заметки', 'n:facts')
+    .text(`📬 Передать${count(notes)}`, 'n:inbox')
+    .row()
+    .text(`📝 Черновики${count(drafts)}`, 'n:drafts')
+    .text('📊 Сводка', 'n:digest')
+    .row()
+    .text('🗣 Как говорю', 'n:voice')
+    .text('🤖 Модели', 'n:models')
+    .row()
+    .text('ℹ️ Состояние', 'n:status');
+  const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
+  return { text: `🛎️ Deskbell\n\nРежим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
+}
+
+/** Показывает экран: правит сообщение, из которого нажали кнопку, а если кнопки нет, присылает новое. */
+export async function screen(ctx: Context, text: string, kb: InlineKeyboard): Promise<void> {
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(cut(text, 4000), { reply_markup: kb }).catch(() => {});
+    return;
+  }
+  await ctx.reply(cut(text, 4000), { reply_markup: kb });
+}
+
+/** Просит у владельца текст: следующее его сообщение обработает handleAwaitedText. */
+export async function prompt(ctx: Context, d: Deps, type: AwaitType, text: string, id?: number): Promise<void> {
+  d.store.set('await', JSON.stringify({ type, id }));
+  await screen(ctx, text, new InlineKeyboard().text('✖ Отмена', 'x:cancel'));
+}
+
+/** Если бот ждал от владельца текст, обрабатывает его и возвращает true. */
+export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Promise<boolean> {
+  const raw = d.store.get('await');
+  if (!raw) return false;
+  d.store.del('await');
+  let aw: { type: AwaitType; id?: number };
+  try {
+    aw = JSON.parse(raw) as typeof aw;
+  } catch {
+    return false;
+  }
+  const value = text.trim();
+  if (!value) return false;
+
+  if (aw.type === 'busy') {
+    const { text: status, until } = parseUntil(value, d.now(), d.config.timezone);
+    d.store.set('busy', JSON.stringify({ text: status, until }));
+    const when = until ? ` (до ${new Intl.DateTimeFormat('ru-RU', { timeZone: d.config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(until)})` : '';
+    await ctx.reply(`Запомнил: ${status}${when}`, { reply_markup: backKb() });
+  } else if (aw.type === 'fact') {
+    appendFact(d.config.factsPath, value);
+    await ctx.reply('Записал в заметки.', { reply_markup: new InlineKeyboard().text('📒 К заметкам', 'n:facts').text('⬅️ В меню', 'n:main') });
+  } else if (aw.type === 'model') {
+    const res = addModels(d, value);
+    const v = modelsView(d);
+    await ctx.reply(res.ok ? `${res.message}\n\n${v.text}` : `${res.message}\n\nПопробуй ещё раз: «➕ Добавить».`, { reply_markup: res.ok ? v.kb : new InlineKeyboard().text('🤖 К моделям', 'n:models').text('⬅️ В меню', 'n:main') });
+  } else {
+    const draft = aw.id === undefined ? undefined : d.store.getDraft(aw.id);
+    if (!draft || draft.status !== 'pending') {
+      await ctx.reply('Этот черновик уже обработан.', { reply_markup: backKb() });
+      return true;
+    }
+    d.store.setDraftReply(draft.id, value);
+    const updated = d.store.getDraft(draft.id);
+    if (updated) await ctx.reply(draftText(updated, '📝 Исправленный черновик'), { reply_markup: draftKeyboard(updated.id) });
+  }
+  return true;
+}
+
+function statusText(d: Deps): string {
+  const now = d.now();
+  const quiet = d.config.quietHours
+    ? parseWindow(d.config.quietHours)
+      ? `Тихие часы: ${d.config.quietHours}${inQuietHours(d.config.quietHours, now, d.config.timezone) ? ' (идут сейчас)' : ''}`
+      : `⚠️ Тихие часы «${d.config.quietHours}» не разобрать, нужен вид 23:00-08:00`
+    : 'Тихие часы: нет';
+  const chain = getModels(d);
+  return [
+    `Режим: ${MODE_NAME[globalMode(d)]} · говорю как: ${getSpeakAs(d) === 'secretary' ? 'секретарь' : 'ты'}`,
+    `Сейчас: ${describeNow(now, d.config.timezone)}`,
+    quiet,
+    `Черновиков ждёт: ${d.store.pendingDrafts().length} · передать: ${d.store.openNotes().length}`,
+    `Заметок о тебе: ${d.facts().split('\n').filter((l) => l.trim()).length}`,
+    '',
+    'Модели по порядку:',
+    ...chain.map((m, i) => `  ${i + 1}. ${m}`),
+    ...keyStatus(chain),
+  ].join('\n');
+}
+
+export function registerMenu(owner: Composer<Context>, d: Deps): void {
+  registerModels(owner, d, (ctx, type, text) => prompt(ctx, d, type, text));
+  registerPanel(owner, d);
+
+  owner.callbackQuery('x:cancel', async (ctx) => {
+    d.store.del('await');
+    await ctx.answerCallbackQuery({ text: 'Отменил' });
+    const v = mainView(d);
+    await screen(ctx, v.text, v.kb);
+  });
+
+  owner.callbackQuery(/^n:(\w+)(?::(\w+))?$/, async (ctx) => {
+    const [, page, sub] = ctx.match as unknown as [string, string, string | undefined];
+    // Любое нажатие в меню отменяет незавершённый ввод: иначе чужой текст попал бы не туда.
+    d.store.del('await');
+
+    if (page === 'main') {
+      await ctx.answerCallbackQuery();
+      const v = mainView(d);
+      return screen(ctx, v.text, v.kb);
+    }
+
+    if (page === 'mode') {
+      if (sub === 'auto' || sub === 'draft' || sub === 'off') d.store.set('mode', sub);
+      await ctx.answerCallbackQuery(sub ? { text: 'Режим изменён' } : undefined);
+      const cur = globalMode(d);
+      const mark = (m: Mode) => (m === cur ? '• ' : '');
+      const kb = new InlineKeyboard()
+        .text(`${mark('auto')}🤖 Авто`, 'n:mode:auto')
+        .text(`${mark('draft')}📝 Черновики`, 'n:mode:draft')
+        .text(`${mark('off')}🔇 Выкл`, 'n:mode:off')
+        .row()
+        .text('⬅️ В меню', 'n:main');
+      return screen(ctx, `🎚 Режим работы\n\n🤖 Авто: сам отвечаю там, где ответ ни к чему не обязывает, остальное приношу черновиком.\n📝 Черновики: всё приношу тебе, сам ничего не отправляю. Безопасный старт.\n🔇 Выкл: молчу.\n\nСейчас: ${MODE_NAME[cur]}.\nДля отдельного человека режим меняется кнопками под его черновиком или в панели чата.`, kb);
+    }
+
+    if (page === 'voice') {
+      if (sub === 'secretary' || sub === 'owner') d.store.set('speakas', sub);
+      await ctx.answerCallbackQuery(sub ? { text: 'Готово' } : undefined);
+      const cur = getSpeakAs(d);
+      const mark = (v: string) => (v === cur ? '• ' : '');
+      const kb = new InlineKeyboard()
+        .text(`${mark('secretary')}🤝 Секретарь`, 'n:voice:secretary')
+        .text(`${mark('owner')}🙋 Как я`, 'n:voice:owner')
+        .row()
+        .text('⬅️ В меню', 'n:main');
+      return screen(
+        ctx,
+        `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы. Бот не знает твоего стиля, у него только твои заметки.`,
+        kb,
+      );
+    }
+
+    if (page === 'busy') {
+      if (sub === 'clear') d.store.del('busy');
+      if (sub === 'set') {
+        await ctx.answerCallbackQuery();
+        return prompt(ctx, d, 'busy', 'Напиши, чем ты занят. Секретарь скажет это собеседникам. Можно со временем окончания, например: на встрече до 18:30');
+      }
+      await ctx.answerCallbackQuery(sub === 'clear' ? { text: 'Статус снят' } : undefined);
+      const busy = getBusy(d);
+      const kb = new InlineKeyboard().text('✏️ Задать', 'n:busy:set');
+      if (busy) kb.text('✅ Снять', 'n:busy:clear');
+      kb.row().text('⬅️ В меню', 'n:main');
+      return screen(ctx, `🚦 Статус\n\n${busy ? `Сейчас: ${busy}` : 'Не задан. Секретарь не говорит, чем ты занят.'}`, kb);
+    }
+
+    if (page === 'facts') {
+      if (sub === 'add') {
+        await ctx.answerCallbackQuery();
+        return prompt(ctx, d, 'fact', 'Напиши одну заметку о себе одним сообщением, например: Работаю с 10 до 19 по будням. Секретарь будет опираться на неё.');
+      }
+      await ctx.answerCallbackQuery();
+      const facts = d.facts().trim();
+      return screen(
+        ctx,
+        `📒 Заметки о тебе\n\n${facts ? cut(facts, 3500) : 'Пока пусто. Без заметок секретарь не знает о тебе ничего и на вопросы отвечает «уточню у владельца».'}\n\nПравка и удаление: файл заметок на сервере.`,
+        new InlineKeyboard().text('➕ Добавить', 'n:facts:add').row().text('⬅️ В меню', 'n:main'),
+      );
+    }
+
+    if (page === 'inbox') {
+      if (sub === 'done') d.store.closeNotes();
+      await ctx.answerCallbackQuery(sub === 'done' ? { text: 'Отметил прочитанным' } : undefined);
+      const notes = d.store.openNotes();
+      const kb = new InlineKeyboard();
+      if (notes.length) kb.text('✅ Всё прочитано', 'n:inbox:done').row();
+      kb.text('⬅️ В меню', 'n:main');
+      return screen(ctx, notes.length ? `📬 Просили передать\n\n${notes.map((n) => `• ${n.label}: ${n.text}`).join('\n')}` : '📬 Передавать нечего.', kb);
+    }
+
+    if (page === 'drafts') {
+      const list = d.store.pendingDrafts();
+      await ctx.answerCallbackQuery({ text: list.length ? `Черновиков: ${list.length}` : 'Черновиков нет' });
+      for (const draft of list) await notifyOwner(ctx.api, d, draftText(draft), { keyboard: draftKeyboard(draft.id), loud: true });
+      return;
+    }
+
+    if (page === 'digest') {
+      await ctx.answerCallbackQuery();
+      return screen(ctx, digestText(d), backKb());
+    }
+
+    if (page === 'models') {
+      await ctx.answerCallbackQuery();
+      const v = modelsView(d);
+      return screen(ctx, v.text, v.kb);
+    }
+
+    if (page === 'status') {
+      await ctx.answerCallbackQuery();
+      const kb = new InlineKeyboard().text('🧪 Проверить модели', `m:test:0:${chainSig(getModels(d))}`).row().text('⬅️ В меню', 'n:main');
+      return screen(ctx, `ℹ️ Состояние\n\n${statusText(d)}`, kb);
+    }
+
+    return ctx.answerCallbackQuery();
+  });
+}

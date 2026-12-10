@@ -1,0 +1,29 @@
+[Unit]
+Description=deskbell: секретарь для личного Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deskbell
+Group=deskbell
+WorkingDirectory=/opt/deskbell
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/main.ts
+Restart=always
+RestartSec=10
+Environment=NODE_ENV=production
+# В базе личная переписка: файлы читает только владелец службы
+UMask=0077
+StandardOutput=append:/var/log/deskbell/app.log
+StandardError=append:/var/log/deskbell/app.log
+
+# Песочница: писать можно только в лог и в data/
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/deskbell /opt/deskbell/data
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

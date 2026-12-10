@@ -1,0 +1,25 @@
+{
+  "name": "deskbell",
+  "version": "0.1.0",
+  "description": "Deskbell: секретарь для личного Telegram-аккаунта (Secretary Mode / Telegram Business). Отвечает, что безопасно, остальное приносит на одобрение.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "dry-run": "node --disable-warning=ExperimentalWarning scripts/dry-run.ts",
+    "typecheck": "tsc",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "license": "MIT",
+  "author": "BloodyPudding (https://bloodypudding.com)",
+  "homepage": "https://bloodypudding.com",
+  "dependencies": {
+    "grammy": "^1.46.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^7.0.2"
+  }
+}

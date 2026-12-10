@@ -1,0 +1,89 @@
+// Одно обращение к модели на сообщение: она решает, что делать, а код проверяет её решение.
+import { cut, inventedClaims, leaksPrompt, splitBurst } from './checks.ts';
+import type { Ask } from './llm.ts';
+import type { Mode } from './config.ts';
+import { buildSystem, buildUser } from './prompts.ts';
+import type { PromptContext } from './prompts.ts';
+import type { StoredMessage } from './store.ts';
+
+export type Action = 'reply' | 'hold' | 'silence' | 'urgent';
+
+export interface Decision {
+  action: Action;
+  reply: string;
+  reason: string;
+  relay: string;
+}
+
+const ACTIONS: readonly Action[] = ['reply', 'hold', 'silence', 'urgent'];
+const MAX_REPLY = 1200;
+
+/** Достаёт JSON-решение из ответа модели: она может обернуть его в ```json или добавить слова вокруг. */
+export function parseDecision(raw: string): Decision | null {
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let obj: unknown;
+  try {
+    obj = JSON.parse(raw.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (typeof obj !== 'object' || obj === null) return null;
+  const o = obj as Record<string, unknown>;
+  const action = typeof o.action === 'string' ? (o.action.trim().toLowerCase() as Action) : undefined;
+  if (!action || !ACTIONS.includes(action)) return null;
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const reply = str(o.reply).replace(/^[«"]([^«»"]*)[»"]$/, '$1').trim();
+  // Ответ без текста бессмыслен, если нужно отвечать или предлагать черновик.
+  if ((action === 'reply' || action === 'hold') && !reply) return null;
+  return { action, reply: cut(reply, MAX_REPLY), reason: cut(str(o.reason), 200), relay: cut(str(o.relay), 300) };
+}
+
+export type Outcome =
+  | { kind: 'send'; parts: string[]; relay: string; model: string }
+  | { kind: 'draft'; reply: string; why: string; relay: string; model: string }
+  | { kind: 'urgent'; why: string; relay: string; model: string }
+  | { kind: 'silence'; relay: string; model: string }
+  | { kind: 'fail' };
+
+export interface DecideInput {
+  ask: Ask;
+  prompt: PromptContext;
+  history: StoredMessage[];
+  incoming: string;
+  mode: Mode;
+  /** Бот уже ответил в этом чате слишком много раз за час. */
+  capReached: boolean;
+}
+
+export async function decide(input: DecideInput): Promise<Outcome> {
+  const { system, instructions } = buildSystem(input.prompt);
+  const res = await input.ask({
+    system,
+    user: buildUser(input.history, input.incoming),
+    validate: (text) => (parseDecision(text) ? null : 'ответ не в формате JSON'),
+  });
+  if (!res) return { kind: 'fail' };
+  const d = parseDecision(res.text);
+  if (!d) return { kind: 'fail' };
+  const { model } = res;
+
+  if (d.action === 'silence') return { kind: 'silence', relay: d.relay, model };
+  if (d.action === 'urgent') return { kind: 'urgent', why: d.reason || 'похоже на срочное', relay: d.relay, model };
+
+  // Что собеседник и владелец уже сказали сами, выдумкой не считается.
+  const known = [input.incoming, ...input.history.map((m) => m.text), input.prompt.facts, input.prompt.now, input.prompt.busy ?? ''].join('\n');
+  const invented = inventedClaims(d.reply, known);
+  const leaked = leaksPrompt(d.reply, instructions);
+
+  const holdReasons: string[] = [];
+  if (d.action === 'hold') holdReasons.push(d.reason || 'модель просит твоего одобрения');
+  if (input.mode === 'draft') holdReasons.push('включён режим черновиков');
+  if (input.capReached) holdReasons.push('много автоответов в этом чате за час');
+  if (invented.length) holdReasons.push(`в ответе есть то, чего не было в переписке и заметках: ${invented.join(', ')}`);
+  if (leaked) holdReasons.push('в ответе кусок служебных инструкций');
+
+  if (holdReasons.length) return { kind: 'draft', reply: d.reply, why: holdReasons.join('; '), relay: d.relay, model };
+  return { kind: 'send', parts: splitBurst(d.reply), relay: d.relay, model };
+}

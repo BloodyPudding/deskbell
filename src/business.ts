@@ -1,0 +1,335 @@
+// Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
+import type { Api, Bot } from 'grammy';
+import { cut, inQuietHours, describeNow, typingMs } from './checks.ts';
+import { effectiveMode, getBusy, getSpeakAs, notifyOwner, takeoverActive } from './app.ts';
+import type { Deps } from './app.ts';
+import { decide } from './decide.ts';
+import type { Outcome } from './decide.ts';
+import { offerDraft } from './drafts.ts';
+
+interface Item {
+  msgId: number;
+  text: string;
+  ts: number;
+}
+
+interface Pending {
+  key: string;
+  chatId: number;
+  connId: string;
+  label: string;
+  items: Item[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface Conn {
+  ok: boolean;
+  canReply: boolean;
+  canRead: boolean;
+}
+
+/** Что прислали вместо текста: модель вложений не видит, но должна понимать, что оно было. */
+export function describeContent(msg: {
+  text?: string;
+  caption?: string;
+  voice?: unknown;
+  audio?: unknown;
+  photo?: unknown;
+  video?: unknown;
+  video_note?: unknown;
+  sticker?: { emoji?: string };
+  document?: unknown;
+  location?: unknown;
+  contact?: unknown;
+  poll?: unknown;
+}): string {
+  if (msg.text) return msg.text;
+  const cue = msg.voice ? '[голосовое сообщение]'
+    : msg.audio ? '[аудио]'
+    : msg.photo ? '[фото]'
+    : msg.video ? '[видео]'
+    : msg.video_note ? '[видеокружок]'
+    : msg.sticker ? `[стикер ${msg.sticker.emoji ?? ''}]`.replace(' ]', ']')
+    : msg.document ? '[файл]'
+    : msg.location ? '[геолокация]'
+    : msg.contact ? '[контакт]'
+    : msg.poll ? '[опрос]'
+    : '[вложение]';
+  return msg.caption ? `${cue} ${msg.caption}` : cue;
+}
+
+function personLabel(from: { first_name: string; last_name?: string; username?: string; id: number }): string {
+  const name = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
+  return name || (from.username ? `@${from.username}` : `id ${from.id}`);
+}
+
+export interface Business {
+  /** Сразу обработать всё, что ждёт окна склейки, и дождаться конца. Нужно тестам и остановке. */
+  flush: () => Promise<void>;
+}
+
+export function registerBusiness(bot: Bot, d: Deps): Business {
+  const conns = new Map<string, Conn>();
+  const pending = new Map<string, Pending>();
+  const inflight = new Set<Promise<void>>();
+  // Чаты, в которых ответ уже готовится: второй параллельный ответ дал бы двойное «здравствуйте».
+  const running = new Set<string>();
+
+  const track = (p: Promise<void>) => {
+    inflight.add(p);
+    void p.finally(() => inflight.delete(p));
+  };
+
+  async function resolveConn(api: Api, id: string): Promise<Conn | undefined> {
+    const cached = conns.get(id);
+    if (cached) return cached;
+    try {
+      const c = await api.getBusinessConnection(id);
+      const conn: Conn = { ok: c.user.id === d.config.ownerId && c.is_enabled, canReply: c.rights?.can_reply === true, canRead: c.rights?.can_read_messages === true };
+      conns.set(id, conn);
+      return conn;
+    } catch (e) {
+      d.log(`getBusinessConnection не удался: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    }
+  }
+
+  // ——— Подключение и отключение ———
+  bot.on('business_connection', async (ctx) => {
+    const c = ctx.businessConnection;
+    if (c.user.id !== d.config.ownerId) {
+      // Чужой аккаунт тоже может выбрать бота секретарём: принимаем сообщения только от владельца.
+      conns.set(c.id, { ok: false, canReply: false, canRead: false });
+      await notifyOwner(ctx.api, d, `⚠️ Аккаунт «${personLabel(c.user)}» подключил этого бота как секретаря. Я его игнорирую: работаю только с твоим аккаунтом.`, { loud: true });
+      return;
+    }
+    const conn: Conn = { ok: c.is_enabled, canReply: c.rights?.can_reply === true, canRead: c.rights?.can_read_messages === true };
+    conns.set(c.id, conn);
+    if (!c.is_enabled) {
+      await notifyOwner(ctx.api, d, '🔌 Секретарь отключён от аккаунта. Подключить снова: Настройки → Telegram Business → Чат-боты.');
+      return;
+    }
+    const warnings = [!conn.canReply && 'нет права «Отвечать на сообщения»: я смогу только присылать черновики, отправить их не выйдет', !conn.canRead && 'нет права «Отмечать прочитанными»: галочки прочтения не ставлю'].filter(Boolean);
+    await notifyOwner(ctx.api, d, ['✅ Секретарь подключён.', ...warnings.map((w) => `⚠️ ${w}`), '', 'Меню: /start'].join('\n'), { loud: true });
+  });
+
+  // ——— Входящие ———
+  bot.on('business_message', async (ctx) => {
+    const msg = ctx.businessMessage;
+    const connId = msg.business_connection_id;
+    if (!connId) return;
+    // Наши собственные ответы Telegram присылает обратно: без этой проверки каждый из них выглядел бы как «владелец вмешался».
+    if (msg.sender_business_bot) return;
+    const conn = await resolveConn(ctx.api, connId);
+    if (!conn?.ok) return;
+
+    const key = String(msg.chat.id);
+    if (effectiveMode(d, key) === 'off') return;
+    const ts = msg.date * 1000;
+    const text = describeContent(msg);
+
+    if (msg.from?.id === d.config.ownerId) {
+      takeover(key, text, ts);
+      return;
+    }
+    // Другие боты в личке с тобой — повод для бесконечной перепалки: молчим.
+    if (!msg.from || msg.from.is_bot) return;
+
+    const label = personLabel(msg.from);
+    // Имя нужно только владельцу (панель чата, черновики) и в модель не уходит.
+    d.store.set(`label:${key}`, label);
+    let p = pending.get(key);
+    if (!p) {
+      p = { key, chatId: msg.chat.id, connId, label, items: [] };
+      pending.set(key, p);
+    }
+    p.items.push({ msgId: msg.message_id, text, ts });
+    arm(p);
+  });
+
+  // Правка до ответа меняет то, на что мы отвечаем.
+  bot.on('edited_business_message', (ctx) => {
+    const msg = ctx.editedBusinessMessage;
+    const p = pending.get(String(msg.chat.id));
+    const item = p?.items.find((i) => i.msgId === msg.message_id);
+    if (item) item.text = describeContent(msg);
+  });
+
+  // Удалили до ответа — отвечать не на что.
+  bot.on('deleted_business_messages', (ctx) => {
+    const del = ctx.deletedBusinessMessages;
+    const key = String(del.chat.id);
+    const p = pending.get(key);
+    if (!p) return;
+    p.items = p.items.filter((i) => !del.message_ids.includes(i.msgId));
+    if (!p.items.length) {
+      clearTimeout(p.timer);
+      pending.delete(key);
+    }
+  });
+
+  function arm(p: Pending): void {
+    clearTimeout(p.timer);
+    p.timer = setTimeout(() => track(run(p.key)), d.config.coalesceMs);
+  }
+
+  /** Владелец написал в чат сам: бот отменяет свой ответ и молчит там, пока разговор не затихнет. */
+  function takeover(key: string, text: string, ts: number): void {
+    d.store.addMessage(key, 'owner', text, ts);
+    d.store.set(`takeover:${key}`, String(d.now().getTime()));
+    const p = pending.get(key);
+    if (p) {
+      clearTimeout(p.timer);
+      pending.delete(key);
+      for (const i of p.items) d.store.addMessage(key, 'them', i.text, i.ts);
+    }
+  }
+
+  async function run(key: string): Promise<void> {
+    const p = pending.get(key);
+    if (!p) return;
+    if (running.has(key)) {
+      // Предыдущий ответ ещё готовится: новые сообщения подождут и уйдут отдельным запросом после него.
+      arm(p);
+      return;
+    }
+    pending.delete(key);
+    clearTimeout(p.timer);
+    running.add(key);
+    try {
+      await process(p);
+    } catch (e) {
+      d.log(`ошибка обработки чата: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      running.delete(key);
+    }
+  }
+
+  async function process(p: Pending): Promise<void> {
+    const api = bot.api;
+    const now = d.now();
+    const incoming = p.items.map((i) => i.text).join('\n');
+    const history = d.store.history(p.key, 14);
+    // Сообщения собеседника сохраняем в любом случае: и если ответ не понадобился, они нужны следующему разговору.
+    for (const i of p.items) d.store.addMessage(p.key, 'them', i.text, i.ts);
+
+    const mode = effectiveMode(d, p.key);
+    if (mode === 'off' || takeoverActive(d, p.key)) return;
+
+    const capReached = d.store.countBotSince(p.key, now.getTime() - 3_600_000) >= d.config.maxRepliesPerHour;
+    const quiet = inQuietHours(d.config.quietHours, now, d.config.timezone);
+    const outcome = await decide({
+      ask: d.ask,
+      prompt: { speakAs: getSpeakAs(d), ownerName: d.config.ownerName, now: describeNow(now, d.config.timezone), busy: getBusy(d), quiet, facts: d.facts() },
+      history,
+      incoming,
+      mode,
+      capReached,
+    });
+    d.log(`чат ${p.key}: ${outcome.kind}${'model' in outcome ? ` (${outcome.model})` : ''}`);
+
+    if ('relay' in outcome && outcome.relay) d.store.addNote(p.key, p.label, outcome.relay, now.getTime());
+    await act(api, p, outcome, incoming, quiet);
+  }
+
+  async function act(api: Api, p: Pending, o: Outcome, incoming: string, quiet: boolean): Promise<void> {
+    const last = p.items[p.items.length - 1];
+    switch (o.kind) {
+      case 'fail': {
+        // Не заваливаем владельца: одно сообщение о сбое не чаще раза в полчаса.
+        const lastNotice = Number(d.store.get('fail_notice') ?? 0);
+        if (d.now().getTime() - lastNotice < 30 * 60_000) return;
+        d.store.set('fail_notice', String(d.now().getTime()));
+        await notifyOwner(api, d, `😕 ${p.label} написал(а), а ни одна модель не ответила. Проверь меню → Состояние. Сообщение: ${cut(incoming, 300)}`);
+        return;
+      }
+      case 'silence':
+        await markRead(api, p, last?.msgId);
+        return;
+      case 'urgent':
+        await alert(api, p, incoming, o.why, quiet);
+        return;
+      case 'draft':
+        await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.reply, reason: o.why });
+        return;
+      case 'send': {
+        const conn = conns.get(p.connId);
+        if (conn && !conn.canReply) {
+          await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.parts.join('\n\n'), reason: 'у бота нет права отвечать' });
+          return;
+        }
+        await markRead(api, p, last?.msgId);
+        await deliver(api, p, o.parts, incoming);
+        return;
+      }
+    }
+  }
+
+  async function markRead(api: Api, p: Pending, msgId: number | undefined): Promise<void> {
+    if (!msgId || !conns.get(p.connId)?.canRead) return;
+    try {
+      await api.readBusinessMessage(p.connId, p.chatId, msgId);
+    } catch (e) {
+      d.log(`не отметил прочитанным: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function deliver(api: Api, p: Pending, parts: string[], incoming: string): Promise<void> {
+    for (const [i, part] of parts.entries()) {
+      if (d.config.naturalTyping) {
+        // Человек сначала замечает сообщение и только потом печатает.
+        await d.sleep(i === 0 ? 1000 + Math.random() * 2500 : 400);
+        await api.sendChatAction(p.chatId, 'typing', { business_connection_id: p.connId }).catch(() => {});
+        await d.sleep(typingMs(part));
+      }
+      // Пока «печатали», владелец мог написать сам.
+      if (takeoverActive(d, p.key)) {
+        d.log(`чат ${p.key}: владелец вмешался, ответ отменён`);
+        return;
+      }
+      try {
+        await api.sendMessage(p.chatId, part, { business_connection_id: p.connId });
+      } catch (e) {
+        d.log(`не отправилось: ${e instanceof Error ? e.message : String(e)}`);
+        if (i === 0) {
+          await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: parts.join('\n\n'), reason: 'Telegram не принял сообщение' });
+        }
+        return;
+      }
+      // В историю — только то, что реально ушло.
+      d.store.addMessage(p.key, 'bot', part, d.now().getTime());
+    }
+  }
+
+  /** Тревога о срочном: со звуком, но не чаще двух раз на чат за шесть часов и четырёх за восемь в целом. */
+  async function alert(api: Api, p: Pending, incoming: string, why: string, quiet: boolean): Promise<void> {
+    const now = d.now().getTime();
+    const recent = (key: string, window: number): number[] => {
+      try {
+        return (JSON.parse(d.store.get(key) ?? '[]') as number[]).filter((t) => now - t < window);
+      } catch {
+        return [];
+      }
+    };
+    const perChat = recent(`ring:${p.key}`, 6 * 3_600_000);
+    const overall = recent('ring:all', 8 * 3_600_000);
+    const loud = perChat.length < 2 && overall.length < 4;
+    if (loud) {
+      d.store.set(`ring:${p.key}`, JSON.stringify([...perChat, now]));
+      d.store.set('ring:all', JSON.stringify([...overall, now]));
+    }
+    await notifyOwner(api, d, `🚨 Похоже на срочное · ${p.label}${quiet ? ' (ночь)' : ''}\n\n${cut(incoming, 600)}\n\nПочему: ${why}\nЯ ничего не ответил(а).`, { loud });
+  }
+
+  return {
+    flush: async () => {
+      while (pending.size || inflight.size) {
+        for (const p of [...pending.values()]) {
+          clearTimeout(p.timer);
+          track(run(p.key));
+        }
+        await Promise.all([...inflight]);
+      }
+    },
+  };
+}
