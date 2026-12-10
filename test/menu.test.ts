@@ -11,7 +11,7 @@ test('/start открывает меню со всеми разделами кн
   await t.ownerSays('/start');
   const dm = lastDm(t);
   assert.match(String(dm.text), /Deskbell/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:models', 'n:status']);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:models', 'n:status', 'n:log']);
 });
 
 test('на кнопках меню видно, сколько черновиков и просьб ждёт', async () => {
@@ -130,4 +130,40 @@ test('выбранная кнопкой манера действует на с�
   assert.match(t.asked[0]!.system, /личный секретарь/);
   assert.doesNotMatch(t.asked[1]!.system, /личный секретарь/);
   assert.match(t.asked[1]!.system, /от первого лица/);
+});
+
+test('журнал пуст, пока бот ничего не обрабатывал, и подсказывает, что проверить', async () => {
+  const t = setup();
+  await t.ownerPresses('n:log');
+  assert.match(lastScreen(t), /Журнал пуст/);
+  assert.match(lastScreen(t), /Чат-боты/);
+});
+
+test('журнал показывает решение, модель и причину, но не текст сообщения', async () => {
+  const t = setup({
+    answers: [decision({ action: 'silence', reason: 'обрывок слова, ответа не требует' }), decision({ action: 'hold', reply: 'Передам.', reason: 'вопрос про время' }), 'не json', 'тоже не json'],
+  });
+  await t.guestSays('Тебе');
+  await t.business.flush();
+  await t.guestSays('когда созвонимся?');
+  await t.business.flush();
+  await t.ownerPresses('n:log');
+  const text = lastScreen(t);
+  assert.match(text, /Аня/);
+  assert.match(text, /🤫 промолчал · model\n {3}обрывок слова/);
+  assert.match(text, /📝 принёс черновик · model\n {3}вопрос про время/);
+  assert.doesNotMatch(text, /Тебе|созвонимся/);
+});
+
+test('журнал отмечает, что модели не ответили и что владелец уступил чат', async () => {
+  const t = setup({ answers: [] });
+  await t.guestSays('привет');
+  await t.business.flush();
+  await t.ownerWritesInGuestChat('сам отвечу');
+  await t.guestSays('ну?');
+  await t.business.flush();
+  await t.ownerPresses('n:log');
+  const text = lastScreen(t);
+  assert.match(text, /😕 не смог: модели не ответили/);
+  assert.match(text, /✋ уступил тебе/);
 });

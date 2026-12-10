@@ -214,7 +214,11 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     for (const i of p.items) d.store.addMessage(p.key, 'them', i.text, i.ts);
 
     const mode = effectiveMode(d, p.key);
-    if (mode === 'off' || takeoverActive(d, p.key)) return;
+    if (mode === 'off') return;
+    if (takeoverActive(d, p.key)) {
+      d.store.addEvent({ ts: now.getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: `ты недавно писал в этом чате сам, бот молчит до ${d.config.takeoverHours} ч` });
+      return;
+    }
 
     const capReached = d.store.countBotSince(p.key, now.getTime() - 3_600_000) >= d.config.maxRepliesPerHour;
     const quiet = inQuietHours(d.config.quietHours, now, d.config.timezone);
@@ -227,6 +231,14 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       capReached,
     });
     d.log(`чат ${p.key}: ${outcome.kind}${'model' in outcome ? ` (${outcome.model})` : ''}`);
+    d.store.addEvent({
+      ts: now.getTime(),
+      chatKey: p.key,
+      label: p.label,
+      kind: outcome.kind === 'send' ? 'reply' : outcome.kind,
+      model: 'model' in outcome ? outcome.model : '',
+      reason: outcome.kind === 'draft' || outcome.kind === 'urgent' || outcome.kind === 'silence' ? outcome.why : outcome.kind === 'fail' ? 'ни одна модель не ответила за отведённое время' : '',
+    });
 
     if ('relay' in outcome && outcome.relay) d.store.addNote(p.key, p.label, outcome.relay, now.getTime());
     await act(api, p, outcome, incoming, quiet);

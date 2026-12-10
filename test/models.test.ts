@@ -130,3 +130,23 @@ test('makeAsk берёт цепочку заново на каждый запр�
   await ask({ system: 's', user: 'u' });
   assert.deepEqual(seen, ['a', 'b']);
 });
+
+test('долгая проверка моделей не блокирует бота: другие кнопки отвечают, пока она идёт', async () => {
+  const t = setup({ overrides: { models: ['gemini:a'] } });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  t.deps.probe = async () => {
+    await gate;
+    return { ok: true, ms: 1 };
+  };
+  const press = (data: string) => t.bot.handleUpdate({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'q', chat_instance: 'x', from: { id: OWNER, is_bot: false, first_name: 'В' }, data, message: { message_id: 7, date: 1, chat: { id: OWNER, type: 'private' }, text: 'x' } } } as never);
+
+  await press(`m:test:0:${sigOf(t)}`); // возвращается сразу, проверка осталась в фоне
+  await press('n:status'); // пока проверка висит, это нажатие обрабатывается
+  assert.ok(edits(t).some((c) => /Состояние/.test(String(c.payload.text))), 'экран состояния показан, хотя проверка ещё идёт');
+  assert.ok(!t.sentTo(OWNER).some((c) => /ответила за/.test(String(c.payload.text))), 'результата проверки ещё нет');
+
+  release();
+  await (await import('../src/app.ts')).backgroundIdle();
+  assert.match(String(lastDm(t).text), /✅ 1\. gemini:a/);
+});

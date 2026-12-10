@@ -1,7 +1,7 @@
 // Экран «Модели»: цепочка языковых моделей, только кнопки. Имя новой модели бот просит текстом после нажатия «Добавить».
 import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
-import { getModels, modelProblem, modelsAreCustom, resetModels, setModels } from './app.ts';
+import { background, getModels, modelProblem, modelsAreCustom, resetModels, setModels } from './app.ts';
 import type { Deps } from './app.ts';
 import { PROVIDERS, parseModelId } from './llm.ts';
 
@@ -86,7 +86,9 @@ export function registerModels(owner: Composer<Context>, d: Deps, prompt: (ctx: 
     }
     if (action === 'test') {
       await ctx.answerCallbackQuery({ text: 'Проверяю, это займёт до минуты' });
-      return runModelsTest(ctx, d);
+      // В фоне: иначе бот не отвечал бы на кнопки и сообщения, пока идут пробные запросы.
+      background(d, 'проверка моделей', () => runModelsTest(ctx, d));
+      return;
     }
     if (action === 'reset') {
       resetModels(d);

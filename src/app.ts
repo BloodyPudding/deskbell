@@ -85,6 +85,26 @@ export async function notifyOwner(api: Api, d: Deps, text: string, opts: { loud?
   }
 }
 
+// ——— Фоновые задачи ———
+// grammY обрабатывает обновления по очереди: долгий запрос к модели внутри обработчика заблокировал бы и кнопки,
+// и входящие сообщения. Поэтому долгое уходит в фон, а обработчик сразу возвращается.
+
+const background_ = new Set<Promise<void>>();
+
+export function background(d: Deps, what: string, fn: () => Promise<unknown>): void {
+  const p = fn().then(
+    () => undefined,
+    (e) => d.log(`ошибка в фоне (${what}): ${e instanceof Error ? e.message : String(e)}`),
+  );
+  background_.add(p);
+  void p.finally(() => background_.delete(p));
+}
+
+/** Дождаться всех фоновых задач. Нужно тестам и остановке. */
+export async function backgroundIdle(): Promise<void> {
+  while (background_.size) await Promise.all([...background_]);
+}
+
 // ——— Цепочка моделей ———
 // Значение из .env — запасное. Как только владелец поменял цепочку кнопками в меню, действует сохранённая в базе.
 

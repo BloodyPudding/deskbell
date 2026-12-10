@@ -1,7 +1,7 @@
 // Панель чата (открывается плашкой «Управление ботом» внутри чата) и правка черновиков кнопками.
 import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
-import { chatMode, globalMode } from './app.ts';
+import { background, chatMode, globalMode } from './app.ts';
 import type { Deps } from './app.ts';
 import { cut, inventedClaims } from './checks.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
@@ -116,16 +116,23 @@ export function registerPanel(owner: Composer<Context>, d: Deps): void {
   owner.callbackQuery(/^b:(\d+)$/, async (ctx) => {
     const key = (ctx.match as unknown as [string, string])[1];
     await ctx.answerCallbackQuery({ text: 'Читаю переписку…' });
-    await ctx.reply(await buildBrief(d, key));
+    background(d, 'сводка по чату', async () => {
+      await ctx.reply(await buildBrief(d, key));
+    });
   });
 
   owner.callbackQuery(/^d:(short|warm):(\d+)$/, async (ctx) => {
     const [, kind, rawId] = ctx.match as unknown as [string, 'short' | 'warm', string];
     const id = Number(rawId);
     await ctx.answerCallbackQuery({ text: 'Переписываю…' });
-    const res = await rewriteDraft(d, id, kind);
-    if (!res.ok) return ctx.reply(`Не вышло: ${res.error}.`);
-    const updated = d.store.getDraft(id);
-    if (updated) await ctx.editMessageText(draftText(updated), { reply_markup: draftKeyboard(id) }).catch(() => {});
+    background(d, 'правка черновика', async () => {
+      const res = await rewriteDraft(d, id, kind);
+      if (!res.ok) {
+        await ctx.reply(`Не вышло: ${res.error}.`);
+        return;
+      }
+      const updated = d.store.getDraft(id);
+      if (updated) await ctx.editMessageText(draftText(updated), { reply_markup: draftKeyboard(id) }).catch(() => {});
+    });
   });
 }

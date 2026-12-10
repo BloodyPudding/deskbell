@@ -23,6 +23,8 @@ export interface ChainOptions {
   laps?: number;
   pauseMs?: number;
   timeoutMs?: number;
+  /** Общий срок на один запрос по всей цепочке. */
+  deadlineMs?: number;
 }
 
 export type Ask = (req: AskRequest) => Promise<{ text: string; model: string } | null>;
@@ -62,7 +64,7 @@ async function callModel(req: AskRequest, id: string, opts: ChainOptions): Promi
   const { provider, model } = parseModelId(id);
   const key = opts.keys ? opts.keys[provider] : envKey(provider);
   const fetchFn = opts.fetchFn ?? fetch;
-  const signal = AbortSignal.timeout(opts.timeoutMs ?? 90_000);
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? 25_000);
   const temperature = req.temperature ?? 0.7;
   const maxTokens = req.maxTokens ?? 1500;
 
@@ -114,8 +116,13 @@ export function makeAsk(opts: ChainOptions): Ask {
 
   return async (req) => {
     const models = typeof opts.models === 'function' ? opts.models() : opts.models;
+    const deadline = Date.now() + (opts.deadlineMs ?? 90_000);
     for (let lap = 0; lap < laps; lap++) {
       for (const id of models) {
+        if (Date.now() > deadline) {
+          log('срок запроса вышел, ни одна модель не успела');
+          return null;
+        }
         try {
           const text = stripThinking(await callModel(req, id, opts));
           if (!text) throw new Error('пустой ответ');
@@ -127,7 +134,7 @@ export function makeAsk(opts: ChainOptions): Ask {
           log(`модель не ответила: ${id}: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
-      if (lap < laps - 1) await sleep(opts.pauseMs ?? 20_000);
+      if (lap < laps - 1) await sleep(opts.pauseMs ?? 5_000);
     }
     return null;
   };

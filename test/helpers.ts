@@ -1,5 +1,6 @@
 // Поддельный Telegram и поддельная модель для сквозных тестов: настоящие обработчики, но без сети.
 import { config } from '../src/config.ts';
+import { backgroundIdle } from '../src/app.ts';
 import type { Config, Deps } from '../src/app.ts';
 import { createBot } from '../src/bot.ts';
 import type { Ask } from '../src/llm.ts';
@@ -65,7 +66,11 @@ export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrid
   });
 
   let updateId = 0;
-  const feed = (update: Record<string, unknown>) => bot.handleUpdate({ update_id: ++updateId, ...update } as never);
+  // Долгие обработчики работают в фоне: перед проверкой ждём, пока они закончатся.
+  const feed = async (update: Record<string, unknown>) => {
+    await bot.handleUpdate({ update_id: ++updateId, ...update } as never);
+    await backgroundIdle();
+  };
 
   const guestSays = (text: string, extra: Record<string, unknown> = {}) =>
     feed({
@@ -100,7 +105,7 @@ export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrid
 
   const sentTo = (chatId: number) => calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === chatId);
 
-  return { store, calls, asked, deps, business, feed, guestSays, ownerWritesInGuestChat, ownerSays, ownerPresses, sentTo };
+  return { bot, store, calls, asked, deps, business, feed, guestSays, ownerWritesInGuestChat, ownerSays, ownerPresses, sentTo };
 }
 
 export type Kb = { inline_keyboard: { text: string; callback_data: string }[][] };

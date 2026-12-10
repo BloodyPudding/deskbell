@@ -36,7 +36,8 @@ export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
     .text('🗣 Как говорю', 'n:voice')
     .text('🤖 Модели', 'n:models')
     .row()
-    .text('ℹ️ Состояние', 'n:status');
+    .text('ℹ️ Состояние', 'n:status')
+    .text('📜 Журнал', 'n:log');
   const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
   return { text: `🛎️ Deskbell\n\nРежим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
 }
@@ -93,6 +94,30 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
     if (updated) await ctx.reply(draftText(updated, '📝 Исправленный черновик'), { reply_markup: draftKeyboard(updated.id) });
   }
   return true;
+}
+
+const KIND_NAME: Record<string, string> = {
+  reply: '💬 ответил сам',
+  draft: '📝 принёс черновик',
+  silence: '🤫 промолчал',
+  urgent: '🚨 поднял тревогу',
+  fail: '😕 не смог: модели не ответили',
+  takeover: '✋ уступил тебе',
+};
+
+/** Что бот делал с последними сообщениями. Текст сообщений в журнале не хранится, только решение и причина. */
+export function logText(d: Deps): string {
+  const events = d.store.recentEvents(15);
+  if (!events.length) {
+    return '📜 Журнал пуст: бот пока не обработал ни одного сообщения.\n\nЕсли ты уже писал себе с другого аккаунта, а здесь пусто, значит, сообщения до бота не доходят. Проверь подключение в Настройки → Telegram Business → Чат-боты.';
+  }
+  const time = new Intl.DateTimeFormat('ru-RU', { timeZone: d.config.timezone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const lines = events.map((e) => {
+    const model = e.model ? ` · ${e.model.replace(/^[a-z]+:/, '')}` : '';
+    const reason = e.reason ? `\n   ${cut(e.reason, 160)}` : '';
+    return `${time.format(e.ts)} · ${e.label}\n   ${KIND_NAME[e.kind] ?? e.kind}${model}${reason}`;
+  });
+  return `📜 Последние решения бота\n\n${lines.join('\n\n')}`;
 }
 
 function statusText(d: Deps): string {
@@ -223,6 +248,11 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       await ctx.answerCallbackQuery();
       const v = modelsView(d);
       return screen(ctx, v.text, v.kb);
+    }
+
+    if (page === 'log') {
+      await ctx.answerCallbackQuery();
+      return screen(ctx, logText(d), new InlineKeyboard().text('🔄 Обновить', 'n:log').row().text('⬅️ В меню', 'n:main'));
     }
 
     if (page === 'status') {

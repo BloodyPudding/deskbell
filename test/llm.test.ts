@@ -72,3 +72,27 @@ test('anthropic ходит в свой API', async () => {
   assert.match(seen?.url ?? '', /api\.anthropic\.com/);
   assert.equal(seen?.headers['x-api-key'], 'sk');
 });
+
+test('общий срок запроса обрывает цепочку, не дожидаясь всех моделей', async () => {
+  let calls = 0;
+  let clock = 0;
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    const ask = makeAsk({
+      models: ['ollama:a', 'ollama:b', 'ollama:c'],
+      keys: {},
+      deadlineMs: 50_000,
+      sleep: async () => {},
+      fetchFn: (async () => {
+        calls++;
+        clock += 30_000; // каждая попытка «длится» 30 секунд
+        return new Response('x', { status: 503 });
+      }) as typeof fetch,
+    });
+    assert.equal(await ask({ system: 's', user: 'u' }), null);
+    assert.equal(calls, 2, 'на третью модель срока уже нет');
+  } finally {
+    Date.now = realNow;
+  }
+});

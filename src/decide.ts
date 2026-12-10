@@ -44,7 +44,7 @@ export type Outcome =
   | { kind: 'send'; parts: string[]; relay: string; model: string }
   | { kind: 'draft'; reply: string; why: string; relay: string; model: string }
   | { kind: 'urgent'; why: string; relay: string; model: string }
-  | { kind: 'silence'; relay: string; model: string }
+  | { kind: 'silence'; why: string; relay: string; model: string }
   | { kind: 'fail' };
 
 export interface DecideInput {
@@ -69,7 +69,7 @@ export async function decide(input: DecideInput): Promise<Outcome> {
   if (!d) return { kind: 'fail' };
   const { model } = res;
 
-  if (d.action === 'silence') return { kind: 'silence', relay: d.relay, model };
+  if (d.action === 'silence') return { kind: 'silence', why: d.reason, relay: d.relay, model };
   if (d.action === 'urgent') return { kind: 'urgent', why: d.reason || 'похоже на срочное', relay: d.relay, model };
 
   // Что собеседник и владелец уже сказали сами, выдумкой не считается.

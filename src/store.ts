@@ -32,6 +32,17 @@ export interface Note {
   ts: number;
 }
 
+export interface BotEvent {
+  id: number;
+  ts: number;
+  chatKey: string;
+  label: string;
+  /** reply, draft, silence, urgent, fail, takeover */
+  kind: string;
+  model: string;
+  reason: string;
+}
+
 export class Store {
   private db: DatabaseSync;
 
@@ -67,6 +78,15 @@ export class Store {
         done INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        chat_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        model TEXT NOT NULL,
+        reason TEXT NOT NULL
+      );
     `);
   }
 
@@ -108,6 +128,7 @@ export class Store {
     const res = this.db.prepare('DELETE FROM messages WHERE ts < ?').run(olderThan);
     this.db.prepare("DELETE FROM drafts WHERE created_at < ? AND status != 'pending'").run(olderThan);
     this.db.prepare('DELETE FROM notes WHERE ts < ? AND done = 1').run(olderThan);
+    this.db.prepare('DELETE FROM events WHERE ts < ?').run(olderThan);
     // Имена собеседников живут не дольше самой переписки.
     this.db.prepare("DELETE FROM kv WHERE key LIKE 'label:%' AND substr(key, 7) NOT IN (SELECT DISTINCT chat_key FROM messages)").run();
     return Number(res.changes);
@@ -145,6 +166,16 @@ export class Store {
     const out: Record<DraftStatus, number> = { pending: 0, sent: 0, skipped: 0, expired: 0 };
     for (const r of rows) out[r.status] = r.n;
     return out;
+  }
+
+  // ——— Журнал: что бот сделал с каждым сообщением (без текста сообщений) ———
+
+  addEvent(e: Omit<BotEvent, 'id'>): void {
+    this.db.prepare('INSERT INTO events (ts, chat_key, label, kind, model, reason) VALUES (?, ?, ?, ?, ?, ?)').run(e.ts, e.chatKey, e.label, e.kind, e.model, e.reason);
+  }
+
+  recentEvents(limit = 15): BotEvent[] {
+    return this.db.prepare('SELECT id, ts, chat_key AS chatKey, label, kind, model, reason FROM events ORDER BY ts DESC, id DESC LIMIT ?').all(limit) as unknown as BotEvent[];
   }
 
   // ——— Заметки «передать владельцу» ———
