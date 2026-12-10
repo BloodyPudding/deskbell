@@ -4,6 +4,7 @@ import { makeFacts } from './facts.ts';
 import { makeAsk, makeProbe } from './llm.ts';
 import { startScheduler } from './digest.ts';
 import { keyStatus } from './models-cmd.ts';
+import { runIdMode } from './id-mode.ts';
 import { getModels } from './app.ts';
 import { parseWindow } from './checks.ts';
 import { Store } from './store.ts';
@@ -18,7 +19,11 @@ const fatal = (message: string): never => {
 };
 
 if (!config.token) fatal('В .env нет TG_TOKEN: токен бота от @BotFather');
-if (!config.ownerId) fatal('В .env нет OWNER_ID: твой числовой id в Telegram (узнать у @userinfobot)');
+if (!config.ownerId) {
+  // Без OWNER_ID рабочий режим невозможен: бот не знает, кто хозяин. Подсказываем id и ждём перезапуска.
+  await runIdMode(config.token, log);
+  process.exit(0);
+}
 if (config.quietHours && !parseWindow(config.quietHours)) fatal(`QUIET_HOURS=«${config.quietHours}» не разобрать, нужен вид 23:00-08:00`);
 
 const store = new Store(config.dbPath);
