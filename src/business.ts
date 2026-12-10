@@ -1,7 +1,7 @@
 // Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
 import type { Api, Bot } from 'grammy';
 import { cut, inQuietHours, describeNow, typingMs } from './checks.ts';
-import { effectiveMode, getBusy, getQuiet, getSpeakAs, notifyOwner, takeoverActive } from './app.ts';
+import { effectiveMode, getBusy, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { decide } from './decide.ts';
 import type { Outcome } from './decide.ts';
@@ -74,6 +74,8 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
   const inflight = new Set<Promise<void>>();
   // Чаты, в которых ответ уже готовится: второй параллельный ответ дал бы двойное «здравствуйте».
   const running = new Set<string>();
+  // Чаты, где владелец написал сам, пока бот ещё готовил ответ: этот ответ уже не нужен, даже если уступка выключена.
+  const ownerWrote = new Set<string>();
 
   const track = (p: Promise<void>) => {
     inflight.add(p);
@@ -175,6 +177,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
 
   /** Владелец написал в чат сам: бот отменяет свой ответ и молчит там, пока разговор не затихнет. */
   function takeover(key: string, text: string, ts: number): void {
+    ownerWrote.add(key);
     d.store.addMessage(key, 'owner', text, ts);
     d.store.set(`takeover:${key}`, String(d.now().getTime()));
     const p = pending.get(key);
@@ -206,6 +209,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
   }
 
   async function process(p: Pending): Promise<void> {
+    ownerWrote.delete(p.key);
     const api = bot.api;
     const now = d.now();
     const incoming = p.items.map((i) => i.text).join('\n');
@@ -216,7 +220,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     const mode = effectiveMode(d, p.key);
     if (mode === 'off') return;
     if (takeoverActive(d, p.key)) {
-      d.store.addEvent({ ts: now.getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: `ты недавно писал в этом чате сам, бот молчит до ${d.config.takeoverHours} ч` });
+      d.store.addEvent({ ts: now.getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: `ты недавно писал в этом чате сам, бот молчит до ${getTakeoverHours(d)} ч (вернуть: панель чата)` });
       return;
     }
 
@@ -327,7 +331,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         await d.sleep(typingMs(part));
       }
       // Пока «печатали», владелец мог написать сам.
-      if (takeoverActive(d, p.key)) {
+      if (takeoverActive(d, p.key) || ownerWrote.has(p.key)) {
         d.log(`чат ${p.key}: владелец вмешался, ответ отменён`);
         return;
       }

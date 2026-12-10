@@ -11,7 +11,7 @@ test('/start открывает меню со всеми разделами кн
   await t.ownerSays('/start');
   const dm = lastDm(t);
   assert.match(String(dm.text), /Deskbell/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log']);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log', 'n:yield']);
 });
 
 test('на кнопках меню видно, сколько черновиков и просьб ждёт', async () => {

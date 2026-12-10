@@ -1,7 +1,7 @@
 // Панель чата (открывается плашкой «Управление ботом» внутри чата) и правка черновиков кнопками.
 import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
-import { background, chatMode, globalMode } from './app.ts';
+import { background, chatMode, globalMode, takeoverUntil } from './app.ts';
 import type { Deps } from './app.ts';
 import { cut, inventedClaims } from './checks.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
@@ -14,14 +14,19 @@ export function panelView(d: Deps, chatKey: string): { text: string; kb: InlineK
   const current = own === 'draft' || own === 'off' ? own : 'auto';
   const mark = (m: keyof typeof MODE_NAME) => (m === current ? '• ' : '');
   const label = d.store.get(`label:${chatKey}`) ?? `чат ${chatKey}`;
+  const until = takeoverUntil(d, chatKey);
+  const yielding = until
+    ? `\nБот уступил тебе до ${new Intl.DateTimeFormat('ru-RU', { timeZone: d.config.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(until)}: ты писал в этом чате сам.`
+    : '';
   const kb = new InlineKeyboard()
     .text(`${mark('auto')}Как общий`, `c:inherit:${chatKey}`)
     .text(`${mark('draft')}Черновики`, `c:draft:${chatKey}`)
     .text(`${mark('off')}Выкл`, `c:off:${chatKey}`)
-    .row()
-    .text('📋 Что в этом чате', `b:${chatKey}`);
+    .row();
+  if (until) kb.text('▶️ Вернуть бота', `c:resume:${chatKey}`).row();
+  kb.text('📋 Что в этом чате', `b:${chatKey}`);
   return {
-    text: `Чат: ${label}\nОбщий режим: ${globalMode(d)}\nДля этого чата: ${MODE_NAME[current]}\n\n«Как общий» значит, что действует общий режим из меню. Если общий режим строже, он и остаётся.`,
+    text: `Чат: ${label}\nОбщий режим: ${globalMode(d)}\nДля этого чата: ${MODE_NAME[current]}${yielding}\n\n«Как общий» значит, что действует общий режим из меню. Если общий режим строже, он и остаётся.`,
     kb,
   };
 }
@@ -109,6 +114,14 @@ export function registerPanel(owner: Composer<Context>, d: Deps): void {
     if (mode === 'inherit') d.store.del(`chat:${key}:mode`);
     else d.store.set(`chat:${key}:mode`, mode);
     await ctx.answerCallbackQuery();
+    const v = panelView(d, key);
+    await ctx.editMessageText(v.text, { reply_markup: v.kb }).catch(() => {});
+  });
+
+  owner.callbackQuery(/^c:resume:(\d+)$/, async (ctx) => {
+    const key = (ctx.match as unknown as [string, string])[1];
+    d.store.del(`takeover:${key}`);
+    await ctx.answerCallbackQuery({ text: 'Бот снова отвечает в этом чате' });
     const v = panelView(d, key);
     await ctx.editMessageText(v.text, { reply_markup: v.kb }).catch(() => {});
   });

@@ -4,7 +4,7 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { appendFact } from './facts.ts';
 import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindow } from './checks.ts';
-import { getBusy, getModels, getQuiet, getSpeakAs, globalMode, notifyOwner } from './app.ts';
+import { getBusy, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
@@ -13,6 +13,10 @@ import { registerPanel } from './panel.ts';
 import type { Mode } from './config.ts';
 
 export type AwaitType = 'busy' | 'fact' | 'model' | 'edit' | 'quiet';
+
+const YIELD_PRESETS: Record<string, number> = { off: 0, m30: 0.5, h2: 2, h6: 6 };
+
+const yieldName = (hours: number): string => (hours <= 0 ? 'выключена' : hours < 1 ? `${Math.round(hours * 60)} мин` : `${hours} ч`);
 
 const QUIET_PRESETS: Record<string, string> = { p1: '22:00-07:00', p2: '23:00-08:00', p3: '00:00-09:00' };
 
@@ -41,7 +45,8 @@ export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
     .text('🤖 Модели', 'n:models')
     .text('ℹ️ Состояние', 'n:status')
     .row()
-    .text('📜 Журнал', 'n:log');
+    .text('📜 Журнал', 'n:log')
+    .text('✋ Уступка', 'n:yield');
   const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
   return { text: `🛎️ Deskbell\n\nРежим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
 }
@@ -204,6 +209,20 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       return screen(
         ctx,
         `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы. Бот не знает твоего стиля, у него только твои заметки.`,
+        kb,
+      );
+    }
+
+    if (page === 'yield') {
+      if (sub && sub in YIELD_PRESETS) d.store.set('takeover_hours', String(YIELD_PRESETS[sub]));
+      await ctx.answerCallbackQuery(sub ? { text: 'Готово' } : undefined);
+      const cur = getTakeoverHours(d);
+      const kb = new InlineKeyboard();
+      for (const [key, hours] of Object.entries(YIELD_PRESETS)) kb.text(`${hours === cur ? '• ' : ''}${key === 'off' ? 'Выкл' : yieldName(hours)}`, `n:yield:${key}`);
+      kb.row().text('⬅️ В меню', 'n:main');
+      return screen(
+        ctx,
+        `✋ Уступка\n\nКогда ты сам пишешь в чат, бот отменяет свой ответ и молчит там заданное время, считая от твоего последнего сообщения. Так он не перебивает тебя.\n\nСейчас: ${yieldName(cur)}.\n\nЕсли «Выкл», бот не молчит после твоих сообщений, но ответ, который он готовил в тот момент, всё равно отменит. Вернуть бота в одном чате можно в панели чата: плашка управления ботом внутри чата.`,
         kb,
       );
     }

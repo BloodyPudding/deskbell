@@ -73,9 +73,24 @@ export function getBusy(d: Deps): string | undefined {
   }
 }
 
-export function takeoverActive(d: Deps, chatKey: string): boolean {
+/** Сколько часов бот молчит в чате после твоего сообщения. Выбор в меню главнее .env; 0 — не уступать совсем. */
+export function getTakeoverHours(d: Deps): number {
+  const raw = d.store.get('takeover_hours');
+  const v = raw === undefined ? NaN : Number(raw);
+  return Number.isFinite(v) && v >= 0 && v <= 48 ? v : d.config.takeoverHours;
+}
+
+/** Когда у этого чата кончится уступка, или undefined, если бот сейчас не уступает. */
+export function takeoverUntil(d: Deps, chatKey: string): number | undefined {
+  const hours = getTakeoverHours(d);
   const ts = Number(d.store.get(`takeover:${chatKey}`) ?? 0);
-  return ts > 0 && d.now().getTime() - ts < d.config.takeoverHours * 3_600_000;
+  if (hours <= 0 || ts <= 0) return undefined;
+  const until = ts + hours * 3_600_000;
+  return d.now().getTime() < until ? until : undefined;
+}
+
+export function takeoverActive(d: Deps, chatKey: string): boolean {
+  return takeoverUntil(d, chatKey) !== undefined;
 }
 
 /** Сообщение владельцу в личку с ботом. Без звука в тихие часы; тревога о срочном сама решает, нужен ли звук. */
