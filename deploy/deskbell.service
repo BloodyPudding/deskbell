@@ -12,17 +12,23 @@ ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/main.ts
 Restart=always
 RestartSec=10
 Environment=NODE_ENV=production
-# В базе личная переписка: файлы читает только владелец службы
+# Секреты лежат отдельно от кода: systemd читает файл от root и отдаёт службе только переменные
+EnvironmentFile=/etc/deskbell/env
+# База с перепиской и заметки: каталог создаёт systemd и отдаёт только службе
+StateDirectory=deskbell
+StateDirectoryMode=0700
+Environment=DB_PATH=/var/lib/deskbell/deskbell.db
+Environment=FACTS_PATH=/var/lib/deskbell/facts.md
 UMask=0077
 StandardOutput=append:/var/log/deskbell/app.log
 StandardError=append:/var/log/deskbell/app.log
 
-# Песочница: писать можно только в лог и в data/
+# Песочница: писать можно только в лог и в свой каталог состояния
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/log/deskbell /opt/deskbell/data
+ReadWritePaths=/var/log/deskbell
 MemoryMax=150M
 
 [Install]

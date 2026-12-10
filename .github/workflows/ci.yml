@@ -16,3 +16,58 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  # Выкладка на свой сервер по пушу в main. Без секретов DEPLOY_* задача только сообщает, что пропущена.
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Секреты деплоя не заданы
+        if: env.DEPLOY_HOST == ''
+        run: echo "::notice::DEPLOY_HOST не задан, выкладка пропущена"
+
+      - name: SSH-ключ
+        if: env.DEPLOY_HOST != ''
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Выкладка
+        if: env.DEPLOY_HOST != ''
+        # Сначала код и зависимости собираются в .staging, и только если npm ci прошёл, одним локальным rsync
+        # заменяется рабочая версия: сбой установки не трогает то, что сейчас работает.
+        # Секреты (/etc/deskbell/env) и база (/var/lib/deskbell) лежат вне каталога кода: выкладка до них не дотягивается.
+        run: |
+          TARGET="deskbell-deploy@$DEPLOY_HOST"
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy" \
+            --exclude '.git/' --exclude '.github/' --exclude 'node_modules/' --exclude '.lock.sha256' \
+            --exclude '.env' --exclude 'data/' \
+            ./ "$TARGET:/opt/deskbell/.staging/"
+          ssh -i ~/.ssh/deploy "$TARGET" '
+            set -e
+            cd /opt/deskbell/.staging
+            # Зависимости переустанавливаем, только если поменялся package-lock.json
+            if [ ! -d node_modules ] || ! sha256sum -c --status .lock.sha256 2>/dev/null; then
+              npm ci --omit=dev --no-audit --no-fund
+              sha256sum package-lock.json > .lock.sha256
+            fi
+            rsync -a --delete --exclude .staging/ --exclude .lock.sha256 ./ /opt/deskbell/
+            sudo /usr/bin/systemctl restart deskbell
+            sleep 6
+            # Не «active» (например, упал и ждёт перезапуска) — выкладка считается проваленной
+            sudo /usr/bin/systemctl is-active --quiet deskbell
+            echo "deskbell запущен"
+          '

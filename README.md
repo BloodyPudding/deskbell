@@ -114,21 +114,58 @@ flowchart LR
 
 ### Постоянная работа на сервере (systemd)
 
-Нужен Linux с Node.js 24. В `deploy/` лежат готовые файлы:
+Нужен Linux с Node.js 24. В `deploy/` лежат готовые файлы. Код, секреты и база разнесены по разным каталогам: тот, кто выкладывает код, не получает доступа к токену и переписке.
+
+| Что | Где | Кто читает |
+|---|---|---|
+| код | `/opt/deskbell` | пользователь выкладки пишет, служба читает |
+| секреты (`TG_TOKEN`, ключи) | `/etc/deskbell/env` | только root, systemd отдаёт службе переменные |
+| база и заметки | `/var/lib/deskbell` | только служба |
+| лог | `/var/log/deskbell/app.log` | служба |
 
 ```bash
-sudo useradd --system --home /opt/deskbell --shell /usr/sbin/nologin deskbell
-sudo mkdir -p /opt/deskbell/data /var/log/deskbell
-# скопируй проект в /opt/deskbell (без .git и node_modules), создай там .env
-sudo chown -R deskbell:deskbell /opt/deskbell /var/log/deskbell
-sudo chmod 600 /opt/deskbell/.env
-cd /opt/deskbell && sudo -u deskbell npm ci --omit=dev
+sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin deskbell
+sudo useradd --create-home --shell /bin/bash deskbell-deploy   # тот, кто выкладывает код (для автодеплоя ниже)
+sudo mkdir -p /opt/deskbell /etc/deskbell /var/log/deskbell
+sudo chown deskbell-deploy: /opt/deskbell && sudo chown deskbell: /var/log/deskbell
+# скопируй проект в /opt/deskbell (без .git и node_modules) и поставь зависимости:
+cd /opt/deskbell && sudo -u deskbell-deploy npm ci --omit=dev
+# секреты: строки вида TG_TOKEN=... (формат как в .env.example, без кавычек)
+sudo install -m 600 -o root -g root .env.example /etc/deskbell/env && sudo nano /etc/deskbell/env
 sudo cp deploy/deskbell.service /etc/systemd/system/
 sudo cp deploy/logrotate /etc/logrotate.d/deskbell
 sudo systemctl daemon-reload && sudo systemctl enable --now deskbell
 ```
 
-Лог: `/var/log/deskbell/app.log`. Обновить: скопировать новый код и `sudo systemctl restart deskbell`. Правки `.env` тоже подхватываются только после перезапуска, а всё, что меняется кнопками в Telegram (режим, статус, заметки, модели), — сразу.
+Обновить вручную: скопировать новый код и `sudo systemctl restart deskbell`. Правки секретов в `/etc/deskbell/env` тоже подхватываются только после перезапуска, а всё, что меняется кнопками в Telegram (режим, статус, заметки, модели, тихие часы), — сразу.
+
+### Автодеплой из GitHub (по желанию)
+
+Если сервер настроен как выше, выкладку можно отдать GitHub Actions: после каждого пуша в `main` воркфлоу [`ci.yml`](.github/workflows/ci.yml) гоняет проверки, и только если они прошли, выкладывает код и перезапускает службу. Если после перезапуска служба не стала `active`, задача падает и сообщает об этом. Без секретов ниже выкладка просто пропускается, проверки работают как обычно.
+
+1. На сервере разреши пользователю выкладки перезапускать только эту службу, в `/etc/sudoers.d/deskbell-deploy`:
+
+   ```
+   deskbell-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart deskbell, /usr/bin/systemctl is-active --quiet deskbell
+   ```
+
+2. Создай отдельный ключ только для выкладки и добавь его публичную часть в `~deskbell-deploy/.ssh/authorized_keys`:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "deskbell-deploy" -f deskbell-deploy-key
+   ```
+
+3. В репозитории (Settings → Secrets and variables → Actions) добавь три секрета:
+
+   | Секрет | Что |
+   |---|---|
+   | `DEPLOY_HOST` | адрес сервера |
+   | `DEPLOY_SSH_KEY` | **приватный** ключ из шага 2 целиком |
+   | `DEPLOY_KNOWN_HOSTS` | вывод `ssh-keyscan -t ed25519 <адрес сервера>`, сверенный с отпечатком ключа сервера |
+
+   После этого приватный ключ с компьютера лучше удалить.
+
+Сначала кладётся всё в `/opt/deskbell/.staging`, ставятся зависимости (только если изменился `package-lock.json`), и лишь потом рабочая версия заменяется одним локальным копированием. Сбой установки не трогает то, что сейчас работает.
 
 ## 🎮 Управление
 
