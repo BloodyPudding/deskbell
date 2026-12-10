@@ -1,7 +1,7 @@
 // Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
 import type { Api, Bot } from 'grammy';
 import { cut, inQuietHours, describeNow, typingMs } from './checks.ts';
-import { effectiveMode, getBusy, getSpeakAs, notifyOwner, takeoverActive } from './app.ts';
+import { effectiveMode, getBusy, getQuiet, getSpeakAs, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { decide } from './decide.ts';
 import type { Outcome } from './decide.ts';
@@ -221,15 +221,22 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     }
 
     const capReached = d.store.countBotSince(p.key, now.getTime() - 3_600_000) >= d.config.maxRepliesPerHour;
-    const quiet = inQuietHours(d.config.quietHours, now, d.config.timezone);
-    const outcome = await decide({
-      ask: d.ask,
-      prompt: { speakAs: getSpeakAs(d), ownerName: d.config.ownerName, now: describeNow(now, d.config.timezone), busy: getBusy(d), quiet, facts: d.facts() },
-      history,
-      incoming,
-      mode,
-      capReached,
-    });
+    const quiet = inQuietHours(getQuiet(d), now, d.config.timezone);
+    // Пока модель думает, собеседник видит «печатает…». Только в режиме «Авто»: в «Черновиках» бот ничего не отправит.
+    const stopTyping = mode === 'auto' ? startTyping(api, p) : () => {};
+    let outcome: Outcome;
+    try {
+      outcome = await decide({
+        ask: d.ask,
+        prompt: { speakAs: getSpeakAs(d), ownerName: d.config.ownerName, now: describeNow(now, d.config.timezone), busy: getBusy(d), quiet, facts: d.facts() },
+        history,
+        incoming,
+        mode,
+        capReached,
+      });
+    } finally {
+      stopTyping();
+    }
     d.log(`чат ${p.key}: ${outcome.kind}${'model' in outcome ? ` (${outcome.model})` : ''}`);
     d.store.addEvent({
       ts: now.getTime(),
@@ -277,6 +284,31 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     }
   }
 
+  /**
+   * «Печатает…» у собеседника, пока бот готовит ответ. Telegram гасит индикатор через ~5 секунд, поэтому повторяем
+   * каждые 4. Дольше 24 секунд не держим: человек так долго не печатает. Возвращает функцию остановки.
+   */
+  function startTyping(api: Api, p: Pending): () => void {
+    const conn = conns.get(p.connId);
+    if (!d.config.naturalTyping || !conn?.canReply) return () => {};
+    let failed = false;
+    const tick = () => {
+      void api.sendChatAction(p.chatId, 'typing', { business_connection_id: p.connId }).catch((e) => {
+        if (failed) return;
+        failed = true;
+        d.log(`не удалось показать «печатает…»: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    };
+    let ticks = 0;
+    const timer = setInterval(() => {
+      if (++ticks >= 6) clearInterval(timer);
+      else tick();
+    }, 4000);
+    timer.unref();
+    tick();
+    return () => clearInterval(timer);
+  }
+
   async function markRead(api: Api, p: Pending, msgId: number | undefined): Promise<void> {
     if (!msgId || !conns.get(p.connId)?.canRead) return;
     try {
@@ -291,7 +323,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       if (d.config.naturalTyping) {
         // Человек сначала замечает сообщение и только потом печатает.
         await d.sleep(i === 0 ? 1000 + Math.random() * 2500 : 400);
-        await api.sendChatAction(p.chatId, 'typing', { business_connection_id: p.connId }).catch(() => {});
+        await api.sendChatAction(p.chatId, 'typing', { business_connection_id: p.connId }).catch((e) => d.log(`не удалось показать «печатает…»: ${e instanceof Error ? e.message : String(e)}`));
         await d.sleep(typingMs(part));
       }
       // Пока «печатали», владелец мог написать сам.

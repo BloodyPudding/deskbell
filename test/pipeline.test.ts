@@ -243,3 +243,55 @@ test('днём черновик приходит со звуком', async () =>
   await t.business.flush();
   assert.equal(t.sentTo(OWNER)[0]?.payload.disable_notification, false);
 });
+
+// ——— «Печатает…» у собеседника ———
+
+const typingCalls = (t: ReturnType<typeof setup>) => t.calls.filter((c) => c.method === 'sendChatAction');
+
+test('«печатает…» появляется у собеседника, пока модель думает, и уходит от имени аккаунта', async () => {
+  const t = setup({ overrides: { naturalTyping: true }, answers: [decision({ action: 'reply', reply: 'Здравствуйте!' })] });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const realAsk = t.deps.ask;
+  t.deps.ask = async (req) => {
+    await gate;
+    return realAsk(req);
+  };
+  await t.guestSays('привет');
+  const done = t.business.flush();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(typingCalls(t).length, 1, 'индикатор виден, пока ответа ещё нет');
+  assert.equal(typingCalls(t)[0]?.payload.chat_id, GUEST);
+  assert.equal(typingCalls(t)[0]?.payload.action, 'typing');
+  assert.equal(typingCalls(t)[0]?.payload.business_connection_id, 'c1');
+  assert.equal(t.sentTo(GUEST).length, 0);
+  release();
+  await done;
+  assert.equal(t.sentTo(GUEST).length, 1);
+});
+
+test('в режиме «Черновики» бот не показывает «печатает…»: ничего отправлять он не будет', async () => {
+  const t = setup({ overrides: { naturalTyping: true, defaultMode: 'draft' }, answers: [decision({ action: 'reply', reply: 'Здравствуйте!' })] });
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.equal(typingCalls(t).length, 0);
+});
+
+test('NATURAL_TYPING=false отключает «печатает…» совсем', async () => {
+  const t = setup({ overrides: { naturalTyping: false }, answers: [decision({ action: 'reply', reply: 'Здравствуйте!' })] });
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.equal(typingCalls(t).length, 0);
+  assert.equal(t.sentTo(GUEST).length, 1);
+});
+
+test('если показать «печатает…» не удалось, ответ всё равно уходит', async () => {
+  const t = setup({ overrides: { naturalTyping: true }, answers: [decision({ action: 'reply', reply: 'Здравствуйте!' })] });
+  t.bot.api.config.use(async (prev, method, payload, signal) => {
+    if (method === 'sendChatAction') throw new Error('Bad Request: нельзя');
+    return prev(method, payload, signal);
+  });
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.equal(t.sentTo(GUEST).length, 1);
+});

@@ -65,6 +65,15 @@ export function parseWindow(spec: string | undefined): Window | null {
   return { from: h1 * 60 + m1, to: h2 * 60 + m2 };
 }
 
+/** «23-8», «23:00 – 08:30», «с 22 до 7» → «23:00-08:00». Не разобрать — null. */
+export function normalizeWindow(text: string): string | null {
+  const m = text.trim().match(/^(?:с\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(?:[-–—]|до)\s*(\d{1,2})(?:[:.](\d{2}))?$/i);
+  if (!m) return null;
+  const pad = (v: string | undefined) => (v ?? '00').padStart(2, '0');
+  const spec = `${(m[1] as string).padStart(2, '0')}:${pad(m[2])}-${(m[3] as string).padStart(2, '0')}:${pad(m[4])}`;
+  return parseWindow(spec) ? spec : null;
+}
+
 /** Минуты от полуночи в часовом поясе владельца. */
 export function minutesOfDay(now: Date, timezone: string): number {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now);

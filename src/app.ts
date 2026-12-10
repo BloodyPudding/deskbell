@@ -1,7 +1,7 @@
 // Общее для обработчиков: зависимости, режимы, уведомления владельцу.
 import type { Api } from 'grammy';
 import type { InlineKeyboard } from 'grammy';
-import { cut, inQuietHours } from './checks.ts';
+import { cut, inQuietHours, parseWindow } from './checks.ts';
 import type { config, Mode } from './config.ts';
 import { PROVIDERS, parseModelId } from './llm.ts';
 import type { Ask, Probe } from './llm.ts';
@@ -26,6 +26,14 @@ const isMode = (v: string | undefined): v is Mode => MODES.includes(v as Mode);
 export function globalMode(d: Deps): Mode {
   const v = d.store.get('mode');
   return isMode(v) ? v : d.config.defaultMode;
+}
+
+/** Тихие часы: выбранные в меню важнее .env. «off» в базе значит, что владелец их выключил. */
+export function getQuiet(d: Deps): string | undefined {
+  const v = d.store.get('quiet');
+  if (v === 'off') return undefined;
+  if (v && parseWindow(v)) return v;
+  return d.config.quietHours;
 }
 
 export type SpeakAs = 'secretary' | 'owner';
@@ -74,7 +82,7 @@ export function takeoverActive(d: Deps, chatKey: string): boolean {
 export async function notifyOwner(api: Api, d: Deps, text: string, opts: { loud?: boolean; keyboard?: InlineKeyboard } = {}): Promise<number | undefined> {
   try {
     const sent = await api.sendMessage(d.config.ownerId, cut(text, 4000), {
-      disable_notification: opts.loud === undefined ? inQuietHours(d.config.quietHours, d.now(), d.config.timezone) : !opts.loud,
+      disable_notification: opts.loud === undefined ? inQuietHours(getQuiet(d), d.now(), d.config.timezone) : !opts.loud,
       ...(opts.keyboard ? { reply_markup: opts.keyboard } : {}),
     });
     return sent.message_id;

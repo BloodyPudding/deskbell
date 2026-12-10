@@ -3,8 +3,8 @@
 import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { appendFact } from './facts.ts';
-import { cut, describeNow, inQuietHours, parseUntil, parseWindow } from './checks.ts';
-import { getBusy, getModels, getSpeakAs, globalMode, notifyOwner } from './app.ts';
+import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindow } from './checks.ts';
+import { getBusy, getModels, getQuiet, getSpeakAs, globalMode, notifyOwner } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
@@ -12,7 +12,9 @@ import { addModels, chainSig, keyStatus, modelsView, registerModels } from './mo
 import { registerPanel } from './panel.ts';
 import type { Mode } from './config.ts';
 
-export type AwaitType = 'busy' | 'fact' | 'model' | 'edit';
+export type AwaitType = 'busy' | 'fact' | 'model' | 'edit' | 'quiet';
+
+const QUIET_PRESETS: Record<string, string> = { p1: '22:00-07:00', p2: '23:00-08:00', p3: '00:00-09:00' };
 
 const MODE_NAME: Record<Mode, string> = { auto: 'сам отвечаю там, где безопасно', draft: 'всё приношу черновиком', off: 'выключен' };
 
@@ -34,9 +36,11 @@ export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
     .text('📊 Сводка', 'n:digest')
     .row()
     .text('🗣 Как говорю', 'n:voice')
-    .text('🤖 Модели', 'n:models')
+    .text('🌙 Тихие часы', 'n:quiet')
     .row()
+    .text('🤖 Модели', 'n:models')
     .text('ℹ️ Состояние', 'n:status')
+    .row()
     .text('📜 Журнал', 'n:log');
   const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
   return { text: `🛎️ Deskbell\n\nРежим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
@@ -79,6 +83,15 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
   } else if (aw.type === 'fact') {
     appendFact(d.config.factsPath, value);
     await ctx.reply('Записал в заметки.', { reply_markup: new InlineKeyboard().text('📒 К заметкам', 'n:facts').text('⬅️ В меню', 'n:main') });
+  } else if (aw.type === 'quiet') {
+    const window = normalizeWindow(value);
+    if (!window) {
+      d.store.set('await', JSON.stringify({ type: 'quiet' }));
+      await ctx.reply('Не разобрал. Напиши время начала и конца, например 23:00-08:00 или с 22 до 7.', { reply_markup: new InlineKeyboard().text('✖ Отмена', 'x:cancel') });
+      return true;
+    }
+    d.store.set('quiet', window);
+    await ctx.reply(`Тихие часы: ${window} (${d.config.timezone}).`, { reply_markup: new InlineKeyboard().text('🌙 К тихим часам', 'n:quiet').text('⬅️ В меню', 'n:main') });
   } else if (aw.type === 'model') {
     const res = addModels(d, value);
     const v = modelsView(d);
@@ -122,10 +135,11 @@ export function logText(d: Deps): string {
 
 function statusText(d: Deps): string {
   const now = d.now();
-  const quiet = d.config.quietHours
-    ? parseWindow(d.config.quietHours)
-      ? `Тихие часы: ${d.config.quietHours}${inQuietHours(d.config.quietHours, now, d.config.timezone) ? ' (идут сейчас)' : ''}`
-      : `⚠️ Тихие часы «${d.config.quietHours}» не разобрать, нужен вид 23:00-08:00`
+  const window = getQuiet(d);
+  const quiet = window
+    ? parseWindow(window)
+      ? `Тихие часы: ${window}${inQuietHours(window, now, d.config.timezone) ? ' (идут сейчас)' : ''}`
+      : `⚠️ Тихие часы «${window}» не разобрать, нужен вид 23:00-08:00`
     : 'Тихие часы: нет';
   const chain = getModels(d);
   return [
@@ -190,6 +204,26 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       return screen(
         ctx,
         `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы. Бот не знает твоего стиля, у него только твои заметки.`,
+        kb,
+      );
+    }
+
+    if (page === 'quiet') {
+      if (sub === 'set') {
+        await ctx.answerCallbackQuery();
+        return prompt(ctx, d, 'quiet', 'Напиши время начала и конца тихих часов, например 23:00-08:00 или с 22 до 7. Время по твоему часовому поясу.');
+      }
+      if (sub === 'off') d.store.set('quiet', 'off');
+      else if (sub && QUIET_PRESETS[sub]) d.store.set('quiet', QUIET_PRESETS[sub] as string);
+      await ctx.answerCallbackQuery(sub ? { text: 'Готово' } : undefined);
+      const cur = getQuiet(d);
+      const kb = new InlineKeyboard();
+      for (const [key, w] of Object.entries(QUIET_PRESETS)) kb.text(`${w === cur ? '• ' : ''}${w.replace('-', '–')}`, `n:quiet:${key}`);
+      kb.row().text('✏️ Своё время', 'n:quiet:set').text('🚫 Выключить', 'n:quiet:off').row().text('⬅️ В меню', 'n:main');
+      const state = cur ? `${cur}${inQuietHours(cur, d.now(), d.config.timezone) ? ' (идут сейчас)' : ''}` : 'выключены';
+      return screen(
+        ctx,
+        `🌙 Тихие часы\n\nСейчас: ${state}.\nЧасовой пояс: ${d.config.timezone}.\n\nВ тихие часы бот отвечает одной короткой строкой, что сообщение получено, и ничего не обещает. Уведомления от бота тебе приходят без звука. Тревога о срочном остаётся со звуком.`,
         kb,
       );
     }

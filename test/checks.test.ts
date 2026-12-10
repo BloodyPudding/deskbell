@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cut, describeNow, inQuietHours, inventedClaims, leaksPrompt, parseUntil, parseWindow, splitBurst } from '../src/checks.ts';
+import { cut, describeNow, inQuietHours, inventedClaims, leaksPrompt, normalizeWindow, parseUntil, parseWindow, splitBurst } from '../src/checks.ts';
 
 test('cut не рвёт эмодзи', () => {
   assert.equal(cut('ab😀cd', 3), 'ab');
@@ -69,4 +69,15 @@ test('parseUntil: статус «до HH:MM»', () => {
 test('splitBurst: не больше трёх сообщений', () => {
   assert.deepEqual(splitBurst('Привет!\n\nПередам.'), ['Привет!', 'Передам.']);
   assert.deepEqual(splitBurst('а\n\nб\n\nв\n\nг'), ['а', 'б', 'в\n\nг']);
+});
+
+test('normalizeWindow понимает разные записи тихих часов', () => {
+  assert.equal(normalizeWindow('23:00-08:00'), '23:00-08:00');
+  assert.equal(normalizeWindow('23-8'), '23:00-08:00');
+  assert.equal(normalizeWindow('с 22 до 7'), '22:00-07:00');
+  assert.equal(normalizeWindow('23:30 – 08:15'), '23:30-08:15');
+  assert.equal(normalizeWindow('0.00-9.00'), '00:00-09:00');
+  assert.equal(normalizeWindow('вечером'), null);
+  assert.equal(normalizeWindow('25-8'), null);
+  assert.equal(normalizeWindow('23:00'), null);
 });

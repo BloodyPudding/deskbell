@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getBusy, getSpeakAs, globalMode } from '../src/app.ts';
+import { getBusy, getQuiet, getSpeakAs, globalMode } from '../src/app.ts';
 import { OWNER, buttons, decision, edits, lastDm, lastScreen, setup } from './helpers.ts';
 
 test('/start открывает меню со всеми разделами кнопками', async () => {
@@ -11,7 +11,7 @@ test('/start открывает меню со всеми разделами кн
   await t.ownerSays('/start');
   const dm = lastDm(t);
   assert.match(String(dm.text), /Deskbell/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:models', 'n:status', 'n:log']);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log']);
 });
 
 test('на кнопках меню видно, сколько черновиков и просьб ждёт', async () => {
@@ -166,4 +166,60 @@ test('журнал отмечает, что модели не ответили �
   const text = lastScreen(t);
   assert.match(text, /😕 не смог: модели не ответили/);
   assert.match(text, /✋ уступил тебе/);
+});
+
+// ——— Тихие часы из меню ———
+
+test('тихие часы: экран показывает «выключены», пока их не задали', async () => {
+  const t = setup();
+  await t.ownerPresses('n:quiet');
+  assert.match(lastScreen(t), /Сейчас: выключены/);
+  const data = buttons(edits(t).at(-1)!.payload).map((b) => b.callback_data);
+  assert.deepEqual(data, ['n:quiet:p1', 'n:quiet:p2', 'n:quiet:p3', 'n:quiet:set', 'n:quiet:off', 'n:main']);
+});
+
+test('тихие часы: готовый вариант выбирается кнопкой и отмечается точкой', async () => {
+  const t = setup();
+  await t.ownerPresses('n:quiet:p2');
+  assert.equal(getQuiet(t.deps), '23:00-08:00');
+  assert.match(lastScreen(t), /Сейчас: 23:00-08:00/);
+  assert.ok(buttons(edits(t).at(-1)!.payload).some((b) => b.text === '• 23:00–08:00'));
+});
+
+test('тихие часы: своё время вводится текстом, мусор переспрашивается', async () => {
+  const t = setup();
+  await t.ownerPresses('n:quiet:set');
+  await t.ownerSays('вечером');
+  assert.match(String(lastDm(t).text), /Не разобрал/);
+  assert.equal(getQuiet(t.deps), undefined);
+  await t.ownerSays('с 22 до 7');
+  assert.equal(getQuiet(t.deps), '22:00-07:00');
+  assert.match(String(lastDm(t).text), /Тихие часы: 22:00-07:00/);
+});
+
+test('тихие часы: «Выключить» перебивает значение из .env, а без выбора действует .env', async () => {
+  const t = setup({ overrides: { quietHours: '23:00-08:00' } });
+  assert.equal(getQuiet(t.deps), '23:00-08:00');
+  await t.ownerPresses('n:quiet:off');
+  assert.equal(getQuiet(t.deps), undefined);
+  assert.match(lastScreen(t), /Сейчас: выключены/);
+  await t.ownerPresses('n:quiet:p1');
+  assert.equal(getQuiet(t.deps), '22:00-07:00');
+});
+
+test('тихие часы из меню действуют на ответ: в промпте ночной режим, уведомление владельцу без звука', async () => {
+  const t = setup({ overrides: { defaultMode: 'draft' }, answers: [decision({ action: 'reply', reply: 'Принято.' })] });
+  await t.ownerPresses('n:quiet:set');
+  await t.ownerSays('13:00-15:00'); // тестовое «сейчас» — 14:05 по Москве
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.match(t.asked[0]!.system, /по времени владельца/);
+  assert.equal(t.sentTo(OWNER).at(-1)!.payload.disable_notification, true);
+});
+
+test('в статусе видно тихие часы, заданные в меню', async () => {
+  const t = setup();
+  await t.ownerPresses('n:quiet:p2');
+  await t.ownerPresses('n:status');
+  assert.match(lastScreen(t), /Тихие часы: 23:00-08:00/);
 });
