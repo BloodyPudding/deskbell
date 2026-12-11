@@ -8,7 +8,7 @@ test('безопасный ответ в режиме auto уходит собе
   await t.business.flush();
   const sent = t.sentTo(GUEST);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0]?.payload.text, 'Здравствуйте! Владелец сейчас занят, я передам.');
+  assert.equal(sent[0]?.payload.text, 'Здравствуйте! Владелец сейчас занят, я передам');
   // business_connection_id — то, что делает ответ «от имени» аккаунта.
   assert.equal(sent[0]?.payload.business_connection_id, 'c1');
   assert.equal(t.sentTo(OWNER).length, 0);
@@ -36,7 +36,7 @@ test('hold: цена уходит на одобрение, а кнопка «О�
 
   const id = t.store.pendingDrafts()[0]!.id;
   await t.ownerPresses(`d:send:${id}`);
-  assert.equal(t.sentTo(GUEST)[0]?.payload.text, 'Это обсудим лично.');
+  assert.equal(t.sentTo(GUEST)[0]?.payload.text, 'Это обсудим лично');
   assert.equal(t.store.getDraft(id)?.status, 'sent');
   // Повторное нажатие ничего не отправляет.
   await t.ownerPresses(`d:send:${id}`);
@@ -220,7 +220,7 @@ test('второе сообщение в чате, пока готовится �
   await first;
   await t.business.flush();
   assert.equal(maxActive, 1);
-  assert.deepEqual(t.sentTo(GUEST).map((c) => c.payload.text), ['Первый.', 'Второй.']);
+  assert.deepEqual(t.sentTo(GUEST).map((c) => c.payload.text), ['Первый', 'Второй']);
 });
 
 test('в тихие часы черновик приходит владельцу без звука, тревога о срочном — со звуком', async () => {
@@ -294,4 +294,34 @@ test('если показать «печатает…» не удалось, о�
   await t.guestSays('привет');
   await t.business.flush();
   assert.equal(t.sentTo(GUEST).length, 1);
+});
+
+test('пока в чате ждёт черновик, новое сообщение не получает автоответа поверх него, а старый черновик заменяется', async () => {
+  const t = setup({ answers: [decision({ action: 'hold', reply: 'Подумаю', reason: 'просит согласия' }), decision({ action: 'reply', reply: 'Привет' })] });
+  await t.guestSays('го играть?');
+  await t.business.flush();
+  const first = t.store.pendingDrafts()[0]!.id;
+  await t.guestSays('але');
+  await t.business.flush();
+  assert.equal(t.sentTo(GUEST).length, 0, 'ничего не ушло собеседнику сверх черновика');
+  const pending = t.store.pendingDrafts();
+  assert.equal(pending.length, 1);
+  assert.notEqual(pending[0]!.id, first);
+  assert.equal(t.store.getDraft(first)?.status, 'skipped');
+});
+
+test('если владелец ответил в чате сам, ждущий там черновик закрывается', async () => {
+  const t = setup({ answers: [decision({ action: 'hold', reply: 'Подумаю', reason: 'x' })] });
+  await t.guestSays('го играть?');
+  await t.business.flush();
+  assert.equal(t.store.pendingDrafts().length, 1);
+  await t.ownerWritesInGuestChat('го');
+  assert.equal(t.store.pendingDrafts().length, 0);
+});
+
+test('точка в конце сообщения не ставится, многоточие остаётся', async () => {
+  const t = setup({ answers: [decision({ action: 'reply', reply: 'Привет. Я на связи.\n\nСкоро отвечу...' })] });
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.deepEqual(t.sentTo(GUEST).map((c) => c.payload.text), ['Привет. Я на связи', 'Скоро отвечу...']);
 });

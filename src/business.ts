@@ -77,6 +77,9 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
   // Чаты, где владелец написал сам, пока бот ещё готовил ответ: этот ответ уже не нужен, даже если уступка выключена.
   const ownerWrote = new Set<string>();
 
+  /** Есть ли в чате свежий черновик, который владелец ещё не обработал (старше суток уже не отправить, он не считается). */
+  const hasWaitingDraft = (chatKey: string): boolean => d.store.pendingDrafts().some((x) => x.chatKey === chatKey && d.now().getTime() - x.createdAt < 23 * 3_600_000);
+
   const track = (p: Promise<void>) => {
     inflight.add(p);
     void p.finally(() => inflight.delete(p));
@@ -89,6 +92,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       const c = await api.getBusinessConnection(id);
       const conn: Conn = { ok: c.user.id === d.config.ownerId && c.is_enabled, canReply: c.rights?.can_reply === true, canRead: c.rights?.can_read_messages === true };
       conns.set(id, conn);
+      if (conn.ok) d.store.set('conn_id', id);
       return conn;
     } catch (e) {
       d.log(`getBusinessConnection не удался: ${e instanceof Error ? e.message : String(e)}`);
@@ -107,6 +111,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     }
     const conn: Conn = { ok: c.is_enabled, canReply: c.rights?.can_reply === true, canRead: c.rights?.can_read_messages === true };
     conns.set(c.id, conn);
+    d.store.set('conn_id', c.id);
     if (!c.is_enabled) {
       await notifyOwner(ctx.api, d, '🔌 Секретарь отключён от аккаунта. Подключить снова: Настройки → Telegram Business → Чат-боты.');
       return;
@@ -124,6 +129,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     if (msg.sender_business_bot) return;
     const conn = await resolveConn(ctx.api, connId);
     if (!conn?.ok) return;
+    if (d.store.get('conn_id') !== connId) d.store.set('conn_id', connId);
 
     const key = String(msg.chat.id);
     if (effectiveMode(d, key) === 'off') return;
@@ -180,6 +186,8 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     ownerWrote.add(key);
     d.store.addMessage(key, 'owner', text, ts);
     d.store.set(`takeover:${key}`, String(d.now().getTime()));
+    // Владелец ответил сам: ждущие черновики в этом чате уже ни к чему.
+    d.store.closeDraftsFor(key);
     const p = pending.get(key);
     if (p) {
       clearTimeout(p.timer);
@@ -217,8 +225,11 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     // Сообщения собеседника сохраняем в любом случае: и если ответ не понадобился, они нужны следующему разговору.
     for (const i of p.items) d.store.addMessage(p.key, 'them', i.text, i.ts);
 
-    const mode = effectiveMode(d, p.key);
+    let mode = effectiveMode(d, p.key);
     if (mode === 'off') return;
+    // В этом чате уже ждёт черновик: новое сообщение продолжает тот же разговор, и сам бот отвечать поверх него не должен.
+    const waiting = hasWaitingDraft(p.key);
+    if (waiting && mode === 'auto') mode = 'draft';
     if (takeoverActive(d, p.key)) {
       d.store.addEvent({ ts: now.getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: `ты недавно писал в этом чате сам, бот молчит до ${getTakeoverHours(d)} ч (вернуть: панель чата)` });
       return;
@@ -279,6 +290,11 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         const conn = conns.get(p.connId);
         if (conn && !conn.canReply) {
           await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.parts.join('\n\n'), reason: 'у бота нет права отвечать' });
+          return;
+        }
+        // Пока модель думала, мог появиться черновик на то же сообщение: тогда не отвечаем поверх него.
+        if (hasWaitingDraft(p.key)) {
+          await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.parts.join('\n\n'), reason: 'в этом чате уже ждёт другой черновик' });
           return;
         }
         await markRead(api, p, last?.msgId);

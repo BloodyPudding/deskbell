@@ -96,3 +96,19 @@ test('общий срок запроса обрывает цепочку, не �
     Date.now = realNow;
   }
 });
+
+test('модель, отказавшая по лимиту, на время пропускается', async () => {
+  const hits: string[] = [];
+  const ask = makeAsk({
+    models: ['openrouter:a', 'gemini:b'],
+    keys: { openrouter: 'k1', gemini: 'k2' },
+    sleep: noSleep,
+    fetchFn: (async (url: string) => {
+      hits.push(url.includes('openrouter') ? 'a' : 'b');
+      return url.includes('openrouter') ? new Response('quota', { status: 429 }) : ok('привет');
+    }) as typeof fetch,
+  });
+  await ask(req);
+  await ask(req);
+  assert.deepEqual(hits, ['a', 'b', 'b']);
+});

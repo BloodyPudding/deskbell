@@ -41,6 +41,8 @@ export async function offerDraft(
   loud?: boolean,
 ): Promise<number> {
   const id = deps.store.addDraft(input, deps.now().getTime());
+  // Новый черновик в том же чате заменяет прежние: иначе в списке висят устаревшие варианты на один разговор.
+  deps.store.closeDraftsFor(input.chatKey, id);
   const draft = deps.store.getDraft(id);
   if (draft) await notifyOwner(api, deps, draftText(draft), { keyboard: draftKeyboard(id), loud });
   return id;

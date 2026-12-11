@@ -3,7 +3,7 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { background, chatMode, globalMode, takeoverUntil } from './app.ts';
 import type { Deps } from './app.ts';
-import { cut, inventedClaims } from './checks.ts';
+import { cut, inventedClaims, stripFinalPeriod } from './checks.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
 import type { StoredMessage } from './store.ts';
 
@@ -100,7 +100,7 @@ export async function rewriteDraft(d: Deps, id: number, kind: 'short' | 'warm'):
     user: `Сообщение собеседника:\n<<<\n${cut(draft.incoming, 1000)}\n>>>\n\nОтвет секретаря:\n<<<\n${draft.reply}\n>>>`,
   });
   if (!res) return { ok: false, error: 'ни одна модель не ответила' };
-  const text = cut(res.text.trim().replace(/^[«"]([^«»"]*)[»"]$/, '$1').trim(), 1200);
+  const text = stripFinalPeriod(cut(res.text.trim().replace(/^[«"]([^«»"]*)[»"]$/, '$1').trim(), 1200));
   if (!text) return { ok: false, error: 'модель вернула пустой текст' };
   const invented = inventedClaims(text, [draft.incoming, draft.reply, d.facts()].join('\n'));
   if (invented.length) return { ok: false, error: `модель добавила то, чего не было: ${invented.join(', ')}. Оставил прежний текст` };

@@ -4,7 +4,7 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { appendFact } from './facts.ts';
 import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindow } from './checks.ts';
-import { getBusy, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner } from './app.ts';
+import { chatMode, effectiveMode, getBusy, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
@@ -46,9 +46,11 @@ export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
     .text('ℹ️ Состояние', 'n:status')
     .row()
     .text('📜 Журнал', 'n:log')
-    .text('✋ Уступка', 'n:yield');
+    .text('✋ Уступка', 'n:yield')
+    .row()
+    .text('🔌 Подключение и чаты', 'n:chats');
   const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
-  return { text: `🛎️ Deskbell\n\nРежим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
+  return { text: `Режим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
 }
 
 /** Показывает экран: правит сообщение, из которого нажали кнопку, а если кнопки нет, присылает новое. */
@@ -136,6 +138,41 @@ export function logText(d: Deps): string {
     return `${time.format(e.ts)} · ${e.label}\n   ${KIND_NAME[e.kind] ?? e.kind}${model}${reason}`;
   });
   return `📜 Последние решения бота\n\n${lines.join('\n\n')}`;
+}
+
+const CHAT_MODE_ICON: Record<Mode, string> = { auto: '🤖', draft: '📝', off: '🔇' };
+
+/** Подключён ли бот и в каких чатах он работает. Telegram не отдаёт боту список выбранных чатов, поэтому показываем те, откуда уже приходили сообщения. */
+export async function chatsText(ctx: Context, d: Deps): Promise<string> {
+  const lines = ['🔌 Подключение', ''];
+  const connId = d.store.get('conn_id');
+  if (!connId) {
+    lines.push('Пока не видел ни одного подключения. Подключить: Настройки → Telegram Business → Чат-боты, выбрать этого бота.');
+  } else {
+    try {
+      const c = await ctx.api.getBusinessConnection(connId);
+      if (!c.is_enabled) {
+        lines.push('Отключён: в настройках Telegram бот сейчас не выбран.');
+      } else {
+        lines.push('Подключён к твоему аккаунту.', `Отвечать на сообщения: ${c.rights?.can_reply ? 'можно' : 'нельзя (будут только черновики)'}`, `Отмечать прочитанными: ${c.rights?.can_read_messages ? 'можно' : 'нельзя'}`);
+      }
+    } catch {
+      lines.push('Не получилось спросить Telegram о подключении. Последнее, что я знаю: оно было.');
+    }
+  }
+  const since = d.now().getTime() - 30 * 86_400_000;
+  const chats = d.store.chatsSince(since);
+  lines.push('', 'Какие именно чаты выбраны, Telegram боту не сообщает (смотри Настройки → Telegram Business → Чат-боты). Ниже те, откуда за 30 дней приходили сообщения:', '');
+  if (!chats.length) lines.push('пока никого');
+  const day = new Intl.DateTimeFormat('ru-RU', { timeZone: d.config.timezone, day: '2-digit', month: '2-digit' });
+  for (const ch of chats.slice(0, 30)) {
+    const label = d.store.get(`label:${ch.chatKey}`) ?? `чат ${ch.chatKey}`;
+    const mode = effectiveMode(d, ch.chatKey);
+    const note = takeoverActive(d, ch.chatKey) ? ', уступил тебе' : chatMode(d, ch.chatKey) ? ', свой режим' : '';
+    lines.push(`${CHAT_MODE_ICON[mode]} ${label} · ${day.format(ch.last)}${note}`);
+  }
+  if (chats.length) lines.push('', '🤖 отвечаю сам · 📝 только черновики · 🔇 молчу');
+  return lines.join('\n');
 }
 
 function statusText(d: Deps): string {
@@ -306,6 +343,11 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
     if (page === 'log') {
       await ctx.answerCallbackQuery();
       return screen(ctx, logText(d), new InlineKeyboard().text('🔄 Обновить', 'n:log').row().text('⬅️ В меню', 'n:main'));
+    }
+
+    if (page === 'chats') {
+      await ctx.answerCallbackQuery();
+      return screen(ctx, await chatsText(ctx, d), new InlineKeyboard().text('🔄 Обновить', 'n:chats').row().text('⬅️ В меню', 'n:main'));
     }
 
     if (page === 'status') {

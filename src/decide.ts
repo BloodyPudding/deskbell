@@ -1,5 +1,5 @@
 // Одно обращение к модели на сообщение: она решает, что делать, а код проверяет её решение.
-import { cut, inventedClaims, leaksPrompt, splitBurst } from './checks.ts';
+import { cut, inventedClaims, leaksPrompt, splitBurst, stripFinalPeriod } from './checks.ts';
 import type { Ask } from './llm.ts';
 import type { Mode } from './config.ts';
 import { buildSystem, buildUser } from './prompts.ts';
@@ -84,6 +84,6 @@ export async function decide(input: DecideInput): Promise<Outcome> {
   if (invented.length) holdReasons.push(`в ответе есть то, чего не было в переписке и заметках: ${invented.join(', ')}`);
   if (leaked) holdReasons.push('в ответе кусок служебных инструкций');
 
-  if (holdReasons.length) return { kind: 'draft', reply: d.reply, why: holdReasons.join('; '), relay: d.relay, model };
-  return { kind: 'send', parts: splitBurst(d.reply), relay: d.relay, model };
+  if (holdReasons.length) return { kind: 'draft', reply: stripFinalPeriod(d.reply), why: holdReasons.join('; '), relay: d.relay, model };
+  return { kind: 'send', parts: splitBurst(d.reply).map(stripFinalPeriod), relay: d.relay, model };
 }

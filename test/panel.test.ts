@@ -72,8 +72,8 @@ test('«Короче» переписывает черновик и обновл
   await t.business.flush();
   const id = t.store.pendingDrafts()[0]!.id;
   await t.ownerPresses(`d:short:${id}`);
-  assert.equal(t.store.getDraft(id)?.reply, 'Владелец занят, передам.');
-  assert.match(String(edits(t).at(-1)?.payload.text), /Владелец занят, передам\./);
+  assert.equal(t.store.getDraft(id)?.reply, 'Владелец занят, передам');
+  assert.match(String(edits(t).at(-1)?.payload.text), /Владелец занят, передам/);
   assert.match(t.asked.at(-1)!.system, /Сократи/);
 });
 
@@ -83,7 +83,7 @@ test('«Теплее» просит у модели другой тон', async 
   await t.business.flush();
   const id = t.store.pendingDrafts()[0]!.id;
   await t.ownerPresses(`d:warm:${id}`);
-  assert.equal(t.store.getDraft(id)?.reply, 'Конечно, передам с радостью.');
+  assert.equal(t.store.getDraft(id)?.reply, 'Конечно, передам с радостью');
   assert.match(t.asked.at(-1)!.system, /теплее/);
 });
 
@@ -93,7 +93,7 @@ test('если модель при переписывании добавила �
   await t.business.flush();
   const id = t.store.pendingDrafts()[0]!.id;
   await t.ownerPresses(`d:short:${id}`);
-  assert.equal(t.store.getDraft(id)?.reply, 'Передам.');
+  assert.equal(t.store.getDraft(id)?.reply, 'Передам');
   assert.match(String(lastDm(t).text), /Не вышло: модель добавила то, чего не было: 5000/);
 });
 

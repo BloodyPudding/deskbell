@@ -10,8 +10,9 @@ test('/start открывает меню со всеми разделами кн
   const t = setup();
   await t.ownerSays('/start');
   const dm = lastDm(t);
-  assert.match(String(dm.text), /Deskbell/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log', 'n:yield']);
+  assert.doesNotMatch(String(dm.text), /Deskbell/);
+  assert.match(String(dm.text), /Режим:/);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log', 'n:yield', 'n:chats']);
 });
 
 test('на кнопках меню видно, сколько черновиков и просьб ждёт', async () => {
@@ -91,7 +92,7 @@ test('сводка, состояние и возврат в меню', async () 
   assert.match(lastScreen(t), /Модели по порядку:\n {2}1\. gemini:a/);
   assert.ok(buttons(edits(t).at(-1)!.payload).some((b) => b.callback_data.startsWith('m:test')));
   await t.ownerPresses('n:main');
-  assert.match(lastScreen(t), /Deskbell/);
+  assert.match(lastScreen(t), /Режим:/);
 });
 
 test('текст без вопроса от бота и старые команды ведут в меню, а не молчат', async () => {
@@ -222,4 +223,17 @@ test('в статусе видно тихие часы, заданные в ме
   await t.ownerPresses('n:quiet:p2');
   await t.ownerPresses('n:status');
   assert.match(lastScreen(t), /Тихие часы: 23:00-08:00/);
+});
+
+test('«Подключение и чаты» показывает права и чаты, откуда приходили сообщения, с их режимами', async () => {
+  const t = setup({ answers: [decision({ action: 'reply', reply: 'Привет' })] });
+  await t.ownerPresses('n:chats');
+  assert.match(lastScreen(t), /Пока не видел ни одного подключения/);
+  await t.guestSays('привет');
+  await t.business.flush();
+  await t.ownerPresses('n:chats');
+  const text = lastScreen(t);
+  assert.match(text, /Подключён к твоему аккаунту/);
+  assert.match(text, /Отвечать на сообщения: можно/);
+  assert.match(text, /🤖 .* · 10\.12/);
 });

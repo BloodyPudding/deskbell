@@ -113,12 +113,20 @@ export function makeAsk(opts: ChainOptions): Ask {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const log = opts.log ?? (() => {});
   const laps = opts.laps ?? 2;
+  // Модель, которая только что отказала из-за лимита, перегрузки или таймаута, несколько минут не трогаем:
+  // иначе каждое сообщение тратит по 30 секунд на заведомо мёртвую первую модель.
+  const cooling = new Map<string, number>();
+  const COOLDOWN_MS = 3 * 60_000;
+  const transient = (msg: string) => /HTTP (429|5\d\d)|timeout|aborted/i.test(msg);
 
   return async (req) => {
     const models = typeof opts.models === 'function' ? opts.models() : opts.models;
     const deadline = Date.now() + (opts.deadlineMs ?? 90_000);
     for (let lap = 0; lap < laps; lap++) {
-      for (const id of models) {
+      // Первый круг пропускает остывающие модели, если в цепочке есть живые; если остывают все, пробуем всё как есть.
+      const live = models.filter((m) => (cooling.get(m) ?? 0) <= Date.now());
+      const order = lap === 0 && live.length ? live : models;
+      for (const id of order) {
         if (Date.now() > deadline) {
           log('срок запроса вышел, ни одна модель не успела');
           return null;
@@ -128,10 +136,13 @@ export function makeAsk(opts: ChainOptions): Ask {
           if (!text) throw new Error('пустой ответ');
           const problem = req.validate?.(text);
           if (problem) throw new Error(problem);
+          cooling.delete(id);
           return { text, model: id };
         } catch (e) {
           // Текст запроса и ответа в лог не пишем: это чужая переписка.
-          log(`модель не ответила: ${id}: ${e instanceof Error ? e.message : String(e)}`);
+          const msg = e instanceof Error ? e.message : String(e);
+          log(`модель не ответила: ${id}: ${msg}`);
+          if (transient(msg)) cooling.set(id, Date.now() + COOLDOWN_MS);
         }
       }
       if (lap < laps - 1) await sleep(opts.pauseMs ?? 5_000);

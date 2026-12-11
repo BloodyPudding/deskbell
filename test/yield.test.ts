@@ -62,7 +62,7 @@ test('«Вернуть бота» снимает уступку в этом ча
   await t.guestSays('так ты тут?');
   await t.business.flush();
   assert.equal(t.asked.length, 1);
-  assert.equal(t.sentTo(GUEST).at(-1)?.payload.text, 'Я на связи.');
+  assert.equal(t.sentTo(GUEST).at(-1)?.payload.text, 'Я на связи');
 });
 
 test('уступка выключена: после твоего сообщения бот продолжает отвечать', async () => {

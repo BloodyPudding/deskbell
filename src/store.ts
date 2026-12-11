@@ -153,6 +153,18 @@ export class Store {
     return rows.map(toDraft);
   }
 
+  /** Закрывает все ждущие черновики этого чата: они устарели (бот или владелец уже ответили, или есть новее). Возвращает, сколько закрыто. */
+  closeDraftsFor(chatKey: string, exceptId?: number): number {
+    return Number(this.db.prepare("UPDATE drafts SET status = 'skipped' WHERE chat_key = ? AND status = 'pending' AND id != ?").run(chatKey, exceptId ?? -1).changes);
+  }
+
+  /** Чаты, с которых что-то приходило с момента since: от свежих к старым. Ключ чата и сколько сообщений собеседника. */
+  chatsSince(since: number): { chatKey: string; last: number; n: number }[] {
+    return this.db
+      .prepare("SELECT chat_key AS chatKey, MAX(ts) AS last, COUNT(*) AS n FROM messages WHERE role = 'them' AND ts >= ? GROUP BY chat_key ORDER BY last DESC")
+      .all(since) as unknown as { chatKey: string; last: number; n: number }[];
+  }
+
   setDraftReply(id: number, reply: string): void {
     this.db.prepare('UPDATE drafts SET reply = ? WHERE id = ?').run(reply, id);
   }

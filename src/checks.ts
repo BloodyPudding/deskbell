@@ -128,6 +128,12 @@ export function splitBurst(reply: string, max = 3): string[] {
   return [...parts.slice(0, max - 1), parts.slice(max - 1).join('\n\n')];
 }
 
+/** Точка в конце сообщения в мессенджере выглядит как канцелярит: люди её не ставят. Многоточие и «?», «!» остаются. */
+export function stripFinalPeriod(text: string): string {
+  const t = text.trimEnd();
+  return /[^.]\.$/.test(t) ? t.slice(0, -1) : t;
+}
+
 /** Сколько «печатает…» перед сообщением такой длины. */
 export function typingMs(text: string): number {
   return Math.min(4000, 700 + text.length * 35);
