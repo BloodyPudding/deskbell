@@ -45,15 +45,15 @@ test('recentOwnerTexts: только слова владельца, свежие
   assert.deepEqual(s.recentOwnerTexts(1, 50), ['два']);
 });
 
-test('kv: запись, чтение, удаление, удаление по префиксу', () => {
+test('kv: запись, перезапись, чтение, удаление', () => {
   const s = new Store();
   s.set('chat:1:mode', 'off');
-  s.set('chat:2:mode', 'draft');
   s.set('mode', 'auto');
   assert.equal(s.get('chat:1:mode'), 'off');
-  assert.equal(s.delPrefix('chat:'), 2);
-  assert.equal(s.get('chat:2:mode'), undefined);
-  assert.equal(s.get('mode'), 'auto');
+  s.set('mode', 'draft');
+  assert.equal(s.get('mode'), 'draft');
+  s.del('chat:1:mode');
+  assert.equal(s.get('chat:1:mode'), undefined);
 });
 
 test('заметки: открытые и закрытые', () => {

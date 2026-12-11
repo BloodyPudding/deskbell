@@ -26,6 +26,9 @@ interface Pending {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+const MEDIA_MAX_ITEMS = 3;
+const MEDIA_MAX_MS = 60_000;
+
 interface Conn {
   ok: boolean;
   canReply: boolean;
@@ -228,7 +231,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     const api = bot.api;
     const now = d.now();
     // Файл отдаём на разбор, только если бот вообще будет отвечать в этом чате: иначе он зря уйдёт провайдеру.
-    const viaMedia = effectiveMode(d, p.key) !== 'off' && !takeoverActive(d, p.key) ? await understandMedia(api, p) : false;
+    const media = effectiveMode(d, p.key) !== 'off' && !takeoverActive(d, p.key) ? await understandMedia(api, p) : 'none';
     const incoming = p.items.map((i) => i.text).join('\n');
     const history = d.store.history(p.key, 14);
     // Сообщения собеседника сохраняем в любом случае: и если ответ не понадобился, они нужны следующему разговору.
@@ -260,7 +263,9 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         incoming,
         mode,
         capReached,
-        forceDraft: viaMedia ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : undefined,
+        // С включённым разбором любой ответ на голосовое или фото уходит черновиком: и когда разобрать удалось (расшифровка неточна),
+        // и когда нет (иначе всё держалось бы на том, что модель сама выберет «hold» по пометке).
+        forceDraft: media === 'understood' ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : media === 'failed' ? 'голосовое или фото не удалось разобрать' : undefined,
       });
     } finally {
       stopTyping();
@@ -283,26 +288,39 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
    * Голосовые и фото вместо пометки заменяются расшифровкой или описанием. Сбой одного файла не мешает остальным:
    * тогда остаётся пометка, и модель, как и раньше, приносит черновик. Возвращает true, если хоть что-то удалось разобрать.
    */
-  async function understandMedia(api: Api, p: Pending): Promise<boolean> {
-    if (!d.understand) return false;
+  async function understandMedia(api: Api, p: Pending): Promise<'none' | 'understood' | 'failed'> {
+    if (!d.understand) return 'none';
+    const items = p.items.filter((i) => i.media);
+    if (!items.length) return 'none';
     let any = false;
-    for (const i of p.items) {
-      if (!i.media) continue;
+    const started = Date.now();
+    // Чат занят, пока разбираются файлы: берём не больше трёх и не дольше минуты, остальные остаются пометкой.
+    for (const i of items.slice(-MEDIA_MAX_ITEMS)) {
+      if (!i.media || Date.now() - started > MEDIA_MAX_MS) break;
       try {
         const t = await d.understand(api, i.media);
         if (!t) continue;
-        i.text = i.media.kind === 'voice' ? `[голосовое сообщение, расшифровка: «${t}»]` : i.text.replace('[фото]', `[фото: ${t}]`);
+        // Функция в replace: «$&» и «$'» в описании фото не должны подставлять куски исходной строки.
+        i.text = i.media.kind === 'voice' ? `[голосовое сообщение, расшифровка: «${t}»]` : i.text.replace('[фото]', () => `[фото: ${t}]`);
         any = true;
       } catch (e) {
-        // Текст файла и ответ провайдера в лог не пишем, только причину.
-        d.log(`не удалось разобрать вложение: ${e instanceof Error ? e.message : String(e)}`);
+        // Текст файла и ответ провайдера в лог не пишем, только причину. Токен бота прячем на случай, если он попал в текст ошибки.
+        const msg = e instanceof Error ? e.message : String(e);
+        d.log(`не удалось разобрать вложение: ${d.config.token ? msg.replaceAll(d.config.token, '***') : msg}`);
       }
     }
-    return any;
+    return any ? 'understood' : 'failed';
   }
 
   async function act(api: Api, p: Pending, o: Outcome, incoming: string, quiet: boolean): Promise<void> {
     const last = p.items[p.items.length - 1];
+    // Пока модель думала, владелец мог ответить в этом чате сам: ни ответ, ни черновик на старое сообщение уже не нужны.
+    // Тревогу о срочном и сообщение о сбое это не отменяет.
+    if ((o.kind === 'send' || o.kind === 'draft') && (ownerWrote.has(p.key) || takeoverActive(d, p.key))) {
+      d.log(`чат ${p.key}: владелец ответил сам, пока готовился ответ`);
+      d.store.addEvent({ ts: d.now().getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: 'ты ответил сам, пока бот готовил ответ' });
+      return;
+    }
     switch (o.kind) {
       case 'fail': {
         // Не заваливаем владельца: одно сообщение о сбое не чаще раза в полчаса.

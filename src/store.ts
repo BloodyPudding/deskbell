@@ -234,11 +234,6 @@ export class Store {
     this.db.prepare('DELETE FROM kv WHERE key = ?').run(key);
   }
 
-  /** Удаляет все настройки с таким началом ключа. Возвращает, сколько удалено. */
-  delPrefix(prefix: string): number {
-    const escaped = prefix.replace(/[\\%_]/g, (c) => `\\${c}`);
-    return Number(this.db.prepare("DELETE FROM kv WHERE key LIKE ? ESCAPE '\\'").run(`${escaped}%`).changes);
-  }
 }
 
 function toDraft(r: Record<string, unknown>): Draft {

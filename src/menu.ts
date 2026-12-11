@@ -334,8 +334,10 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
 
     if (page === 'inbox') {
       if (sub === 'done') d.store.closeNotes();
-      await ctx.answerCallbackQuery(sub === 'done' ? { text: 'Отметил прочитанным' } : undefined);
       const notes = d.store.openNotes();
+      // Пусто: как у «Черновиков», только всплывающая подсказка, меню остаётся на месте и не подменяется пустым экраном.
+      if (!sub && !notes.length) return ctx.answerCallbackQuery({ text: 'Передавать нечего' });
+      await ctx.answerCallbackQuery(sub === 'done' ? { text: 'Отметил прочитанным' } : undefined);
       const kb = new InlineKeyboard();
       if (notes.length) kb.text('✅ Всё прочитано', 'n:inbox:done').row();
       kb.text('⬅️ В меню', 'n:main');

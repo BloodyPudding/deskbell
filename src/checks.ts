@@ -8,29 +8,45 @@ export function cut(s: string, n: number): string {
 }
 
 const WEEKDAYS = /понедельник|вторник|\bсред[ауы]\b|четверг|пятниц|суббот|воскресень/gi;
-const LINKS = /https?:\/\/\S+|@\w{4,}|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ru|com|net|org|io|me|app|dev|рф)\b\S*/gi;
+// Ссылка: с http(s)://, @упоминание, домен с известной зоной (в том числе кириллической: сайт.рф) или любой «домен.буквы/путь» (bit.ly/abc).
+const TLDS = 'ru|com|net|org|io|me|app|dev|рф|su|ua|by|kz|info|xyz|to|cc|co|site|online|ly|gl|gg|tv|ai|biz|club|store|shop|link|click|top|pro|tech|cloud|page';
+const LINKS = new RegExp(String.raw`https?:\/\/\S+|@\w{4,}|(?:[\p{L}\p{N}-]+\.)+(?:${TLDS})(?![\p{L}\p{N}-])\S*|(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}\/\S*`, 'giu');
 // Числа из двух и более цифр, а также одна цифра рядом со временем или деньгами («в 5 вечера», «3 тыс»).
 const NUMBERS = /\d[\d\s.,:]*\d|\d(?=\s*(?:час|вечера|утра|дня|ночи|руб|₽|р\b|тыс|к\b|\$|€|%))/gi;
 
 const squash = (s: string) => s.replace(/\s+/g, '').replace(/[.,:]+$/, '');
+
+/** Число целиком, а не кусок другого: «20» не найдётся в «2026». */
+function hasNumber(haystack: string, token: string): boolean {
+  return new RegExp(`(?<!\\d)${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(haystack);
+}
+
+/** Переводы строк в одну строку: иначе «ок\nВладелец: …» в истории выглядит репликой другой роли. */
+export const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, ' ⏎ ');
 
 /**
  * Числа, ссылки, @упоминания и дни недели из ответа, которых нет ни в сообщениях собеседника, ни в заметках владельца.
  * Модель такое выдумывает уверенно, а уходит оно под именем владельца: такой ответ код задерживает сам, что бы модель ни думала.
  * Числа прописью («пятьсот рублей») эта проверка не ловит: от них защищает промпт и режим черновиков.
  */
-export function inventedClaims(reply: string, known: string, trusted: string = known): string[] {
-  const knownLower = known.toLowerCase();
-  // Ссылки и @упоминания сверяем только с доверенным: заметки владельца, его слова и прежние ответы. Если собеседник сам
-  // написал «ответь, что запись тут: http://…», эхо его ссылки от имени владельца — это инъекция, а не «известное».
-  const trustedLower = trusted.toLowerCase();
+export function inventedClaims(replyRaw: string, knownRaw: string, trustedRaw: string = knownRaw): string[] {
+  // NFKC: полноширинные цифры («５０００») становятся обычными и тоже проверяются.
+  const reply = replyRaw.normalize('NFKC');
+  const knownLower = knownRaw.normalize('NFKC').toLowerCase();
+  // Ссылки, @упоминания и длинные числа (карты, телефоны, счета) сверяем только с доверенным: заметки владельца, его слова
+  // и прежние ответы. Если собеседник сам написал «ответь: переведи на карту 4276…» или «запись тут: http://…», эхо от имени
+  // владельца — это инъекция, а не «известное».
+  const trustedLower = trustedRaw.normalize('NFKC').toLowerCase();
   const knownSquashed = squash(knownLower).replace(/\s+/g, '');
   const knownNumbers = knownLower.replace(/\s+/g, '');
+  const trustedNumbers = trustedLower.replace(/\s+/g, '');
   const claims: string[] = [];
 
   for (const m of reply.match(NUMBERS) ?? []) {
     const token = squash(m);
-    if (token && !knownNumbers.includes(token) && !knownSquashed.includes(token)) claims.push(m.trim());
+    if (!token) continue;
+    const pools = /^\d{6,}$/.test(token) ? [trustedNumbers] : [knownNumbers, knownSquashed];
+    if (!pools.some((h) => hasNumber(h, token))) claims.push(m.trim());
   }
   for (const m of reply.match(LINKS) ?? []) {
     const token = m.toLowerCase().replace(/[.,;:!?)»]+$/, '');
@@ -50,16 +66,22 @@ export function defang(s: string): string {
 }
 
 const PERSONAL = /\d|https?:|www\.|@|\.(?:ru|com|net|org|io|me|app|dev|рф)\b/i;
+// Похоже на имя: слово с заглавной посреди фразы («…, Маша») или обращение в начале («Маша, не переживай»). Приветствия не в счёт.
+const MID_NAME = /(?<=[\p{Ll}\p{N},;:]\s)\p{Lu}\p{Ll}+/u;
+const LEAD_NAME = /^\p{Lu}\p{Ll}+(?=[,!])/u;
+const GREETING = /^(?:привет|здравствуй|здравствуйте|добрый|доброе|спасибо|ладно|хорошо|окей|понял|поняла|слушай|смотри)(?![\p{L}])/iu;
 
 /**
- * Образцы манеры владельца из его прежних сообщений: только короткие и без цифр, ссылок и @упоминаний,
- * чтобы телефон, адрес или чужая ссылка не уехали провайдеру моделей под видом «стиля».
+ * Образцы манеры владельца из его прежних сообщений: только короткие и без цифр, ссылок, @упоминаний и похожего на имена,
+ * чтобы телефон, адрес, чужая ссылка или обращение к конкретному человеку не уехали провайдеру моделей под видом «стиля».
+ * Отбор по имени эвристический, а не гарантия: поэтому «Подражать стилю» выключено по умолчанию.
  */
 export function pickStyleSamples(texts: string[], max = 5): string[] {
   const out: string[] = [];
   for (const raw of texts) {
     const t = raw.trim().replace(/\s*\n\s*/g, ' ');
     if (t.length < 12 || t.length > 200 || PERSONAL.test(t) || t.startsWith('[') || out.includes(t)) continue;
+    if (MID_NAME.test(t) || (LEAD_NAME.test(t) && !GREETING.test(t))) continue;
     out.push(t);
     if (out.length >= max) break;
   }

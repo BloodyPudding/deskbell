@@ -57,7 +57,17 @@ export interface UnderstandOptions {
 
 async function readJson(res: Response): Promise<unknown> {
   const body = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.slice(0, 160)}`);
+  if (!res.ok) {
+    // В ошибку идёт только короткая причина из поля error.message: тело ответа может эхом вернуть кусок присланного файла.
+    let reason = '';
+    try {
+      const m = (JSON.parse(body) as { error?: { message?: unknown } | string }).error;
+      reason = typeof m === 'string' ? m : typeof m?.message === 'string' ? m.message : '';
+    } catch {
+      // тело не JSON: оставляем один статус
+    }
+    throw new Error(`HTTP ${res.status}${reason ? `: ${cut(reason.replace(/\s+/g, ' '), 120)}` : ''}`);
+  }
   return JSON.parse(body) as unknown;
 }
 

@@ -3,7 +3,7 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { background, chatMode, getChatNote, globalMode, setChatNote, takeoverUntil } from './app.ts';
 import type { Deps } from './app.ts';
-import { cut, defang, inventedClaims, stripFinalPeriod } from './checks.ts';
+import { cut, defang, inventedClaims, oneLine, stripFinalPeriod } from './checks.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
 import type { StoredMessage } from './store.ts';
 
@@ -66,7 +66,7 @@ export async function buildBrief(d: Deps, chatKey: string): Promise<string> {
   } else {
     const res = await d.ask({
       system: BRIEF_SYSTEM,
-      user: history.map((m) => `${ROLE[m.role]}: ${cut(m.text, 500)}`).join('\n'),
+      user: history.map((m) => `${ROLE[m.role]}: ${defang(oneLine(cut(m.text, 500)))}`).join('\n'),
       validate: (t) => (parseJsonObject(t) ? null : 'ответ не в формате JSON'),
     });
     const parsed = res ? parseJsonObject(res.text) : null;
