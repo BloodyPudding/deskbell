@@ -337,7 +337,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         await alert(api, p, incoming, o.why, quiet);
         return;
       case 'draft':
-        await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.reply, reason: o.why });
+        await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.reply, reason: o.why, autoable: o.autoable });
         return;
       case 'send': {
         const conn = conns.get(p.connId);

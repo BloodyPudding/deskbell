@@ -1,0 +1,14 @@
+# Запуск: cp .env.example .env, заполнить TG_TOKEN, OWNER_ID и ключ модели, затем `docker compose up -d --build`.
+# Один токен — один процесс: если бот уже работает на сервере через systemd, останови его, иначе будет 409 Conflict.
+services:
+  deskbell:
+    build: .
+    restart: unless-stopped
+    # Все настройки и секреты берутся из .env. Пути к базе, заметкам и копиям задаёт Dockerfile (том /data).
+    env_file: .env
+    volumes:
+      - deskbell-data:/data
+    mem_limit: 256m
+
+volumes:
+  deskbell-data:

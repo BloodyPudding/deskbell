@@ -12,7 +12,7 @@ test('/start открывает меню со всеми разделами кн
   const dm = lastDm(t);
   assert.doesNotMatch(String(dm.text), /Deskbell/);
   assert.match(String(dm.text), /Режим:/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:mode', 'n:busy', 'n:facts', 'n:inbox', 'n:drafts', 'n:digest', 'n:voice', 'n:quiet', 'n:models', 'n:status', 'n:log', 'n:yield', 'n:chats']);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), ['n:drafts', 'n:inbox', 'n:busy', 'n:mode', 'n:digest', 'n:log', 'n:settings']);
 });
 
 test('на кнопках меню видно, сколько черновиков и просьб ждёт', async () => {
@@ -176,7 +176,7 @@ test('тихие часы: экран показывает «выключены�
   await t.ownerPresses('n:quiet');
   assert.match(lastScreen(t), /Сейчас: выключены/);
   const data = buttons(edits(t).at(-1)!.payload).map((b) => b.callback_data);
-  assert.deepEqual(data, ['n:quiet:p1', 'n:quiet:p2', 'n:quiet:p3', 'n:quiet:set', 'n:quiet:off', 'n:main']);
+  assert.deepEqual(data, ['n:quiet:p1', 'n:quiet:p2', 'n:quiet:p3', 'n:quiet:set', 'n:quiet:off', 'n:settings']);
 });
 
 test('тихие часы: готовый вариант выбирается кнопкой и отмечается точкой', async () => {

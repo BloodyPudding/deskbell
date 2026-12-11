@@ -9,12 +9,20 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/main.ts",
     "dry-run": "node --disable-warning=ExperimentalWarning scripts/dry-run.ts",
+    "eval": "node --disable-warning=ExperimentalWarning scripts/eval.ts",
     "typecheck": "tsc",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
   },
   "license": "MIT",
   "author": "BloodyPudding (https://bloodypudding.com)",
   "homepage": "https://bloodypudding.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BloodyPudding/deskbell.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BloodyPudding/deskbell/issues"
+  },
   "dependencies": {
     "grammy": "^1.46.0"
   },

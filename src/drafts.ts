@@ -2,7 +2,7 @@
 import type { Api } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { cut } from './checks.ts';
-import { notifyOwner } from './app.ts';
+import { chatMode, globalMode, notifyOwner } from './app.ts';
 import type { Deps } from './app.ts';
 import type { Draft } from './store.ts';
 
@@ -37,7 +37,7 @@ export function draftText(d: Draft, header = '📝 Черновик'): string {
 export async function offerDraft(
   api: Api,
   deps: Deps,
-  input: { chatKey: string; chatId: number; connId: string; label: string; incoming: string; reply: string; reason: string },
+  input: { chatKey: string; chatId: number; connId: string; label: string; incoming: string; reply: string; reason: string; autoable?: boolean },
   loud?: boolean,
 ): Promise<number> {
   const id = deps.store.addDraft(input, deps.now().getTime());
@@ -69,4 +69,50 @@ export async function sendDraft(api: Api, deps: Deps, id: number): Promise<SendR
   deps.store.addMessage(draft.chatKey, 'bot', draft.reply, now);
   deps.store.setDraftStatus(id, 'sent');
   return { ok: true };
+}
+
+// ——— Подсказка «пора включить авто» ———
+// Только подсказка с кнопкой: сам бот режим не меняет. Опирается на черновики, которые бот отправил бы сам, если бы не режим
+// черновиков. Если владелец раз за разом отправляет их без правок, режим можно ослабить.
+
+const CHAT_STREAK = 5;
+const GLOBAL_STREAK = 10;
+const RESUGGEST_MS = 7 * 86_400_000;
+
+/** Сколько последних решённых черновиков подряд ушли без правок, считая от самого свежего. */
+export function cleanStreak(rows: { status: string; edited: boolean }[]): number {
+  let n = 0;
+  for (const r of rows) {
+    if (r.status !== 'sent' || r.edited) break;
+    n++;
+  }
+  return n;
+}
+
+/** После отправки черновика как есть: если подряд их набралось достаточно, предлагает ослабить режим (раз в неделю на область). */
+export async function suggestAuto(api: Api, deps: Deps, draftId: number): Promise<boolean> {
+  const draft = deps.store.getDraft(draftId);
+  if (!draft || draft.status !== 'sent' || draft.edited || !draft.autoable) return false;
+  const now = deps.now().getTime();
+
+  let scope: string;
+  let text: string;
+  let keyboard: InlineKeyboard;
+  if (globalMode(deps) === 'auto' && chatMode(deps, draft.chatKey) === 'draft') {
+    if (cleanStreak(deps.store.recentAutoable(CHAT_STREAK, draft.chatKey)) < CHAT_STREAK) return false;
+    scope = `suggest:chat:${draft.chatKey}`;
+    text = `💡 В чате «${draft.label}» последние ${CHAT_STREAK} черновиков ты отправил без единой правки. Если хочешь, чтобы бот отвечал ему сам там, где безопасно, верни ему общий режим. Цены, встречи и обещания всё равно придут тебе черновиком.`;
+    keyboard = new InlineKeyboard().text('🤖 Пусть отвечает сам', `c:inherit:${draft.chatKey}`);
+  } else if (globalMode(deps) === 'draft') {
+    if (cleanStreak(deps.store.recentAutoable(GLOBAL_STREAK)) < GLOBAL_STREAK) return false;
+    scope = 'suggest:global';
+    text = `💡 Последние ${GLOBAL_STREAK} черновиков, которые бот сам отправил бы, ты отправил без правок. Можно включить «Авто»: бот сам отвечает там, где ответ ни к чему не обязывает. Цены, встречи и обещания всё равно приходят тебе черновиком, а режим можно вернуть в любой момент.`;
+    keyboard = new InlineKeyboard().text('🤖 Включить Авто', 'n:mode:auto');
+  } else {
+    return false;
+  }
+  if (now - Number(deps.store.get(scope) ?? 0) < RESUGGEST_MS) return false;
+  deps.store.set(scope, String(now));
+  await notifyOwner(api, deps, text, { keyboard });
+  return true;
 }

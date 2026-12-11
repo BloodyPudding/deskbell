@@ -2,7 +2,7 @@
 import type { Bot } from 'grammy';
 import { cut } from './checks.ts';
 import type { Deps } from './app.ts';
-import { draftText, sendDraft } from './drafts.ts';
+import { draftText, sendDraft, suggestAuto } from './drafts.ts';
 import { handleAwaitedText, mainView, prompt } from './menu.ts';
 import { registerMenu } from './menu.ts';
 import { panelView } from './panel.ts';
@@ -35,7 +35,10 @@ export function registerOwner(bot: Bot, d: Deps): void {
       const res = await sendDraft(ctx.api, d, id);
       if (res.ok) {
         await ctx.answerCallbackQuery({ text: 'Отправлено' });
-        return finish('✅ Отправлено');
+        await finish('✅ Отправлено');
+        // Подсказка приходит отдельным сообщением и ничего не меняет сама: режим остаётся, пока владелец не нажмёт кнопку.
+        await suggestAuto(ctx.api, d, id).catch((e) => d.log(`подсказка про авто не вышла: ${e instanceof Error ? e.message : String(e)}`));
+        return;
       }
       return ctx.answerCallbackQuery({ text: res.error, show_alert: true });
     }

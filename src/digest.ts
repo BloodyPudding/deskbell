@@ -2,16 +2,18 @@
 import type { Bot } from 'grammy';
 import { notifyOwner } from './app.ts';
 import type { Deps } from './app.ts';
+import { healthLines } from './health.ts';
 
 export function digestText(d: Deps): string {
   const since = d.now().getTime() - 24 * 3_600_000;
   const msgs = d.store.countsSince(since);
   const drafts = d.store.draftsSince(since);
+  const edited = d.store.editedSentSince(since);
   const notes = d.store.openNotes();
   const lines = [
     '📊 За последние сутки',
     `Тебе написали: ${msgs.them} · секретарь ответил: ${msgs.bot} · ты сам: ${msgs.owner}`,
-    `Черновики: отправлено ${drafts.sent}, пропущено ${drafts.skipped}, ждут тебя ${drafts.pending}${drafts.expired ? `, просрочено ${drafts.expired}` : ''}`,
+    `Черновики: отправлено ${drafts.sent - edited} без правок${edited ? ` и ${edited} с правкой` : ''}, пропущено ${drafts.skipped}, ждут тебя ${drafts.pending}${drafts.expired ? `, просрочено ${drafts.expired}` : ''}`,
   ];
   if (notes.length) {
     lines.push('', 'Просили передать:');
@@ -20,6 +22,7 @@ export function digestText(d: Deps): string {
   } else {
     lines.push('', 'Передавать нечего.');
   }
+  lines.push('', ...healthLines(d));
   return lines.join('\n');
 }
 

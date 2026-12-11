@@ -7,6 +7,7 @@ import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindo
 import { chatMode, effectiveMode, getBusy, getMimicStyle, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, setChatNote, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
+import { healthLines } from './health.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
 import { addModels, chainSig, keyStatus, modelsView, registerModels } from './models-cmd.ts';
 import { panelView, registerPanel } from './panel.ts';
@@ -24,33 +25,65 @@ const MODE_NAME: Record<Mode, string> = { auto: 'сам отвечаю там, �
 
 const backKb = () => new InlineKeyboard().text('⬅️ В меню', 'n:main');
 
+/** Что требует внимания в настройках: нет ключа у провайдера цепочки или не получилась резервная копия. Показывается значком на кнопке. */
+function settingsAttention(d: Deps): boolean {
+  return keyStatus(getModels(d)).some((l) => l.startsWith('❌') || l.startsWith('❓')) || Boolean(d.store.get('backup_error'));
+}
+
+/**
+ * Главное меню: то, чем пользуются каждый день, и один вход в настройки. Всё, что настраивается раз и надолго
+ * (голос, тихие часы, уступка, заметки, модели, подключение), лежит за кнопкой «Настройки».
+ */
 export function mainView(d: Deps): { text: string; kb: InlineKeyboard } {
   const busy = getBusy(d);
   const drafts = d.store.pendingDrafts().length;
   const notes = d.store.openNotes().length;
   const count = (n: number) => (n ? ` (${n})` : '');
   const kb = new InlineKeyboard()
-    .text('🎚 Режим', 'n:mode')
-    .text('🚦 Статус', 'n:busy')
-    .row()
-    .text('📒 Заметки', 'n:facts')
+    .text(`📝 Черновики${count(drafts)}`, 'n:drafts')
     .text(`📬 Передать${count(notes)}`, 'n:inbox')
     .row()
-    .text(`📝 Черновики${count(drafts)}`, 'n:drafts')
-    .text('📊 Сводка', 'n:digest')
+    .text('🚦 Статус', 'n:busy')
+    .text('🎚 Режим', 'n:mode')
     .row()
+    .text('📊 Сводка', 'n:digest')
+    .text('📜 Журнал', 'n:log')
+    .row()
+    .text(`⚙️ Настройки${settingsAttention(d) ? ' ⚠️' : ''}`, 'n:settings');
+  const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
+  return { text: `Режим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
+}
+
+/** Настройки: то, что меняется редко. Текущие значения видны сразу, не заходя на каждый экран. */
+export function settingsView(d: Deps): { text: string; kb: InlineKeyboard } {
+  const quiet = getQuiet(d);
+  const hours = getTakeoverHours(d);
+  const facts = d.facts().split('\n').filter((l) => l.trim()).length;
+  const attention = settingsAttention(d) ? ' ⚠️' : '';
+  const kb = new InlineKeyboard()
     .text('🗣 Как говорю', 'n:voice')
     .text('🌙 Тихие часы', 'n:quiet')
     .row()
-    .text('🤖 Модели', 'n:models')
-    .text('ℹ️ Состояние', 'n:status')
-    .row()
-    .text('📜 Журнал', 'n:log')
     .text('✋ Уступка', 'n:yield')
+    .text('📒 Заметки', 'n:facts')
     .row()
-    .text('🔌 Подключение и чаты', 'n:chats');
-  const voice = getSpeakAs(d) === 'owner' ? 'от твоего имени' : 'как секретарь';
-  return { text: `Режим: ${MODE_NAME[globalMode(d)]}\nГоворю: ${voice}\nСтатус: ${busy ?? 'не задан'}`, kb };
+    .text(`🤖 Модели${attention}`, 'n:models')
+    .text('🔌 Подключение и чаты', 'n:chats')
+    .row()
+    .text(`ℹ️ Состояние${attention}`, 'n:status')
+    .row()
+    .text('⬅️ В меню', 'n:main');
+  const text = [
+    '⚙️ Настройки: то, что меняется редко',
+    '',
+    `🗣 Говорю: ${getSpeakAs(d) === 'owner' ? 'как ты' : 'как секретарь'}${getSpeakAs(d) === 'owner' && getMimicStyle(d) ? ', подражаю стилю' : ''}`,
+    `🌙 Тихие часы: ${quiet ?? 'выключены'}`,
+    `✋ Уступка: ${yieldName(hours)}`,
+    `📒 Заметок о тебе: ${facts}`,
+    `🤖 Моделей в цепочке: ${getModels(d).length}`,
+    attention ? '\n⚠️ Что-то требует внимания: открой «Состояние».' : '',
+  ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n');
+  return { text, kb };
 }
 
 /** Показывает экран: правит сообщение, из которого нажали кнопку, а если кнопки нет, присылает новое. */
@@ -89,7 +122,7 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
     await ctx.reply(`Запомнил: ${status}${when}`, { reply_markup: backKb() });
   } else if (aw.type === 'fact') {
     appendFact(d.config.factsPath, value);
-    await ctx.reply('Записал в заметки.', { reply_markup: new InlineKeyboard().text('📒 К заметкам', 'n:facts').text('⬅️ В меню', 'n:main') });
+    await ctx.reply('Записал в заметки.', { reply_markup: new InlineKeyboard().text('📒 К заметкам', 'n:facts').text('⬅️ Настройки', 'n:settings') });
   } else if (aw.type === 'quiet') {
     const window = normalizeWindow(value);
     if (!window) {
@@ -98,7 +131,7 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
       return true;
     }
     d.store.set('quiet', window);
-    await ctx.reply(`Тихие часы: ${window} (${d.config.timezone}).`, { reply_markup: new InlineKeyboard().text('🌙 К тихим часам', 'n:quiet').text('⬅️ В меню', 'n:main') });
+    await ctx.reply(`Тихие часы: ${window} (${d.config.timezone}).`, { reply_markup: new InlineKeyboard().text('🌙 К тихим часам', 'n:quiet').text('⬅️ Настройки', 'n:settings') });
   } else if (aw.type === 'chatnote') {
     if (!aw.key) return false;
     setChatNote(d, aw.key, cut(value.replace(/\s*\n\s*/g, ' '), 300));
@@ -107,7 +140,7 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
   } else if (aw.type === 'model') {
     const res = addModels(d, value);
     const v = modelsView(d);
-    await ctx.reply(res.ok ? `${res.message}\n\n${v.text}` : `${res.message}\n\nПопробуй ещё раз: «➕ Добавить».`, { reply_markup: res.ok ? v.kb : new InlineKeyboard().text('🤖 К моделям', 'n:models').text('⬅️ В меню', 'n:main') });
+    await ctx.reply(res.ok ? `${res.message}\n\n${v.text}` : `${res.message}\n\nПопробуй ещё раз: «➕ Добавить».`, { reply_markup: res.ok ? v.kb : new InlineKeyboard().text('🤖 К моделям', 'n:models').text('⬅️ Настройки', 'n:settings') });
   } else {
     const draft = aw.id === undefined ? undefined : d.store.getDraft(aw.id);
     if (!draft || draft.status !== 'pending') {
@@ -128,6 +161,7 @@ const KIND_NAME: Record<string, string> = {
   urgent: '🚨 поднял тревогу',
   fail: '😕 не смог: модели не ответили',
   takeover: '✋ уступил тебе',
+  network: '🔌 связь с Telegram пропадала',
 };
 
 /** Что бот делал с последними сообщениями. Текст сообщений в журнале не хранится, только решение и причина. */
@@ -206,6 +240,7 @@ function statusText(d: Deps): string {
     `Заметок о тебе: ${d.facts().split('\n').filter((l) => l.trim()).length}`,
     `Голосовые и фото: ${d.understand ? `разбираю моделью ${d.config.mediaModel}` : 'не разбираю, приходят черновиком с пометкой'}`,
     backupLine(d),
+    ...healthLines(d),
     '',
     'Модели по порядку:',
     ...chain.map((m, i) => `  ${i + 1}. ${m}`),
@@ -232,6 +267,12 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
     if (page === 'main') {
       await ctx.answerCallbackQuery();
       const v = mainView(d);
+      return screen(ctx, v.text, v.kb);
+    }
+
+    if (page === 'settings') {
+      await ctx.answerCallbackQuery();
+      const v = settingsView(d);
       return screen(ctx, v.text, v.kb);
     }
 
@@ -262,7 +303,7 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
         .row()
         .text(`🎭 Подражать стилю: ${mimic ? 'вкл' : 'выкл'}`, 'n:voice:style')
         .row()
-        .text('⬅️ В меню', 'n:main');
+        .text('⬅️ Настройки', 'n:settings');
       return screen(
         ctx,
         `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\n🎭 Подражать стилю: в режиме «как я» бот видит до пяти твоих прежних коротких сообщений из любых чатов (без цифр, ссылок и @упоминаний), чтобы ловить тон. Эти фразы уходят провайдеру моделей. Сейчас: ${mimic ? 'включено' : 'выключено'}${cur === 'owner' ? '' : ' (действует только в режиме «как я»)'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы.`,
@@ -276,7 +317,7 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       const cur = getTakeoverHours(d);
       const kb = new InlineKeyboard();
       for (const [key, hours] of Object.entries(YIELD_PRESETS)) kb.text(`${hours === cur ? '• ' : ''}${key === 'off' ? 'Выкл' : yieldName(hours)}`, `n:yield:${key}`);
-      kb.row().text('⬅️ В меню', 'n:main');
+      kb.row().text('⬅️ Настройки', 'n:settings');
       return screen(
         ctx,
         `✋ Уступка\n\nКогда ты сам пишешь в чат, бот отменяет свой ответ и молчит там заданное время, считая от твоего последнего сообщения. Так он не перебивает тебя.\n\nСейчас: ${yieldName(cur)}.\n\nЕсли «Выкл», бот не молчит после твоих сообщений, но ответ, который он готовил в тот момент, всё равно отменит. Вернуть бота в одном чате можно в панели чата: плашка управления ботом внутри чата.`,
@@ -295,7 +336,7 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       const cur = getQuiet(d);
       const kb = new InlineKeyboard();
       for (const [key, w] of Object.entries(QUIET_PRESETS)) kb.text(`${w === cur ? '• ' : ''}${w.replace('-', '–')}`, `n:quiet:${key}`);
-      kb.row().text('✏️ Своё время', 'n:quiet:set').text('🚫 Выключить', 'n:quiet:off').row().text('⬅️ В меню', 'n:main');
+      kb.row().text('✏️ Своё время', 'n:quiet:set').text('🚫 Выключить', 'n:quiet:off').row().text('⬅️ Настройки', 'n:settings');
       const state = cur ? `${cur}${inQuietHours(cur, d.now(), d.config.timezone) ? ' (идут сейчас)' : ''}` : 'выключены';
       return screen(
         ctx,
@@ -328,7 +369,7 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       return screen(
         ctx,
         `📒 Заметки о тебе\n\n${facts ? cut(facts, 3500) : 'Пока пусто. Без заметок секретарь не знает о тебе ничего и на вопросы отвечает «уточню у владельца».'}\n\nПравка и удаление: файл заметок на сервере.`,
-        new InlineKeyboard().text('➕ Добавить', 'n:facts:add').row().text('⬅️ В меню', 'n:main'),
+        new InlineKeyboard().text('➕ Добавить', 'n:facts:add').row().text('⬅️ Настройки', 'n:settings'),
       );
     }
 
@@ -369,12 +410,12 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
 
     if (page === 'chats') {
       await ctx.answerCallbackQuery();
-      return screen(ctx, await chatsText(ctx, d), new InlineKeyboard().text('🔄 Обновить', 'n:chats').row().text('⬅️ В меню', 'n:main'));
+      return screen(ctx, await chatsText(ctx, d), new InlineKeyboard().text('🔄 Обновить', 'n:chats').row().text('⬅️ Настройки', 'n:settings'));
     }
 
     if (page === 'status') {
       await ctx.answerCallbackQuery();
-      const kb = new InlineKeyboard().text('🧪 Проверить модели', `m:test:0:${chainSig(getModels(d))}`).row().text('⬅️ В меню', 'n:main');
+      const kb = new InlineKeyboard().text('🧪 Проверить модели', `m:test:0:${chainSig(getModels(d))}`).row().text('⬅️ Настройки', 'n:settings');
       return screen(ctx, `ℹ️ Состояние\n\n${statusText(d)}`, kb);
     }
 

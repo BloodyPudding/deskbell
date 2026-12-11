@@ -22,7 +22,14 @@ export interface Draft {
   reason: string;
   status: DraftStatus;
   createdAt: number;
+  /** Владелец правил текст (вручную или кнопками «Короче»/«Теплее»). */
+  edited: boolean;
+  /** Бот ответил бы сам, если бы не режим черновиков: единственная причина задержки — он. По таким черновикам видно, пора ли включать «Авто». */
+  autoable: boolean;
 }
+
+/** Новый черновик: признаки правки и «ответил бы сам» задаются при создании только для второго. */
+export type NewDraft = Omit<Draft, 'id' | 'status' | 'createdAt' | 'edited' | 'autoable'> & { autoable?: boolean };
 
 export interface Note {
   id: number;
@@ -67,7 +74,10 @@ export class Store {
         reply TEXT NOT NULL,
         reason TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        edited INTEGER NOT NULL DEFAULT 0,
+        autoable INTEGER NOT NULL DEFAULT 0,
+        auto_closed INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +98,11 @@ export class Store {
         reason TEXT NOT NULL
       );
     `);
+    // Базы, созданные до учёта одобрений, дополняем недостающими столбцами.
+    const cols = (this.db.prepare('PRAGMA table_info(drafts)').all() as unknown as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('edited')) this.db.exec('ALTER TABLE drafts ADD COLUMN edited INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('autoable')) this.db.exec('ALTER TABLE drafts ADD COLUMN autoable INTEGER NOT NULL DEFAULT 0');
+    if (!cols.includes('auto_closed')) this.db.exec('ALTER TABLE drafts ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0');
   }
 
   close(): void {
@@ -150,10 +165,10 @@ export class Store {
 
   // ——— Черновики ———
 
-  addDraft(d: Omit<Draft, 'id' | 'status' | 'createdAt'>, now: number): number {
+  addDraft(d: NewDraft, now: number): number {
     const res = this.db
-      .prepare('INSERT INTO drafts (chat_key, chat_id, conn_id, label, incoming, reply, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(d.chatKey, d.chatId, d.connId, d.label, d.incoming, d.reply, d.reason, now);
+      .prepare('INSERT INTO drafts (chat_key, chat_id, conn_id, label, incoming, reply, reason, created_at, autoable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(d.chatKey, d.chatId, d.connId, d.label, d.incoming, d.reply, d.reason, now, d.autoable ? 1 : 0);
     return Number(res.lastInsertRowid);
   }
 
@@ -169,7 +184,8 @@ export class Store {
 
   /** Закрывает все ждущие черновики этого чата: они устарели (бот или владелец уже ответили, или есть новее). Возвращает, сколько закрыто. */
   closeDraftsFor(chatKey: string, exceptId?: number): number {
-    return Number(this.db.prepare("UPDATE drafts SET status = 'skipped' WHERE chat_key = ? AND status = 'pending' AND id != ?").run(chatKey, exceptId ?? -1).changes);
+    // Закрытые так «пропущены» не владельцем, а обстоятельствами: в учёте одобрений они не участвуют.
+    return Number(this.db.prepare("UPDATE drafts SET status = 'skipped', auto_closed = 1 WHERE chat_key = ? AND status = 'pending' AND id != ?").run(chatKey, exceptId ?? -1).changes);
   }
 
   /** Чаты, с которых что-то приходило с момента since: от свежих к старым. Ключ чата и сколько сообщений собеседника. */
@@ -179,8 +195,26 @@ export class Store {
       .all(since) as unknown as { chatKey: string; last: number; n: number }[];
   }
 
+  /** Меняет текст черновика и помечает его как правленный: такой уже не «ушёл как есть». */
   setDraftReply(id: number, reply: string): void {
-    this.db.prepare('UPDATE drafts SET reply = ? WHERE id = ?').run(reply, id);
+    this.db.prepare('UPDATE drafts SET reply = ?, edited = 1 WHERE id = ?').run(reply, id);
+  }
+
+  /** Сколько отправленных за период черновиков владелец правил. */
+  editedSentSince(since: number): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE status = 'sent' AND edited = 1 AND created_at >= ?").get(since) as { n: number }).n;
+  }
+
+  /**
+   * Последние решённые владельцем (отправленные или пропущенные им) черновики «ответил бы сам», от свежих к старым.
+   * Закрытые автоматически (пришёл новее или владелец написал сам) не считаются.
+   * Без chatKey — по всем чатам. Нужны, чтобы увидеть, как давно владелец одобряет их без правок.
+   */
+  recentAutoable(limit: number, chatKey?: string): { status: DraftStatus; edited: boolean }[] {
+    const rows = this.db
+      .prepare(`SELECT status, edited FROM drafts WHERE autoable = 1 AND auto_closed = 0 AND status IN ('sent', 'skipped') ${chatKey === undefined ? '' : 'AND chat_key = ?'} ORDER BY id DESC LIMIT ?`)
+      .all(...(chatKey === undefined ? [limit] : [chatKey, limit])) as unknown as { status: DraftStatus; edited: number }[];
+    return rows.map((r) => ({ status: r.status, edited: r.edited === 1 }));
   }
 
   setDraftStatus(id: number, status: DraftStatus): void {
@@ -198,6 +232,15 @@ export class Store {
 
   addEvent(e: Omit<BotEvent, 'id'>): void {
     this.db.prepare('INSERT INTO events (ts, chat_key, label, kind, model, reason) VALUES (?, ?, ?, ?, ?, ?)').run(e.ts, e.chatKey, e.label, e.kind, e.model, e.reason);
+  }
+
+  countEvents(kind: string, since: number): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM events WHERE kind = ? AND ts >= ?').get(kind, since) as { n: number }).n;
+  }
+
+  /** Последнее решение, которое принимала настоящая модель: по нему видно, когда цепочка в последний раз отвечала. */
+  lastModelEvent(): { ts: number; model: string } | undefined {
+    return this.db.prepare("SELECT ts, model FROM events WHERE model != '' ORDER BY ts DESC, id DESC LIMIT 1").get() as { ts: number; model: string } | undefined;
   }
 
   recentEvents(limit = 15): BotEvent[] {
@@ -248,5 +291,7 @@ function toDraft(r: Record<string, unknown>): Draft {
     reason: String(r.reason),
     status: String(r.status) as DraftStatus,
     createdAt: Number(r.created_at),
+    edited: Number(r.edited) === 1,
+    autoable: Number(r.autoable) === 1,
   };
 }

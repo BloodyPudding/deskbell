@@ -5,6 +5,7 @@ import { cut, inQuietHours, parseWindow } from './checks.ts';
 import type { config, Mode } from './config.ts';
 import { PROVIDERS, parseModelId } from './llm.ts';
 import type { Ask, Probe } from './llm.ts';
+import type { Health } from './health.ts';
 import type { Understand } from './media.ts';
 import type { Store } from './store.ts';
 
@@ -17,6 +18,8 @@ export interface Deps {
   probe: Probe;
   /** Расшифровка голосовых и описание фото. Нет — вложения остаются пометкой и уходят черновиком. */
   understand?: Understand;
+  /** Состояние связи с Telegram. Нет — слежения нет (так в тестах). */
+  health?: Health;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
   log: (message: string) => void;

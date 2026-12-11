@@ -42,7 +42,7 @@ export function parseDecision(raw: string): Decision | null {
 
 export type Outcome =
   | { kind: 'send'; parts: string[]; relay: string; model: string }
-  | { kind: 'draft'; reply: string; why: string; relay: string; model: string }
+  | { kind: 'draft'; reply: string; why: string; relay: string; model: string; autoable: boolean }
   | { kind: 'urgent'; why: string; relay: string; model: string }
   | { kind: 'silence'; why: string; relay: string; model: string }
   | { kind: 'fail' };
@@ -98,6 +98,9 @@ export async function decide(input: DecideInput): Promise<Outcome> {
   if (invented.length) holdReasons.push(`в ответе есть то, чего не было в переписке и заметках: ${invented.join(', ')}`);
   if (leaked) holdReasons.push('в ответе кусок служебных инструкций');
 
-  if (holdReasons.length) return { kind: 'draft', reply: stripFinalPeriod(reply), why: holdReasons.join('; '), relay: d.relay, model };
+  // «Ответил бы сам»: модель сказала reply, проверки ничего не нашли, и держит ответ только режим черновиков.
+  // По таким черновикам видно, пора ли включать «Авто»; все остальные (цена, встреча, выдумка) на одобрение должны уходить всегда.
+  const autoable = d.action === 'reply' && holdReasons.length === 1 && input.mode === 'draft';
+  if (holdReasons.length) return { kind: 'draft', reply: stripFinalPeriod(reply), why: holdReasons.join('; '), relay: d.relay, model, autoable };
   return { kind: 'send', parts: splitBurst(reply).map(stripFinalPeriod), relay: d.relay, model };
 }

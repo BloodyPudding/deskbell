@@ -15,7 +15,7 @@ test('экран «Модели» показывает цепочку из .env 
   assert.match(text, /1\. gemini:a\n2\. ollama:b/);
   const sig = sigOf(t);
   const data = buttons(edits(t).at(-1)!.payload).map((b) => b.callback_data);
-  assert.deepEqual(data, [`m:down:0:${sig}`, `m:del:0:${sig}`, `m:up:1:${sig}`, `m:del:1:${sig}`, `m:add:0:${sig}`, `m:test:0:${sig}`, 'n:main']);
+  assert.deepEqual(data, [`m:down:0:${sig}`, `m:del:0:${sig}`, `m:up:1:${sig}`, `m:del:1:${sig}`, `m:add:0:${sig}`, `m:test:0:${sig}`, 'n:settings']);
 });
 
 test('кнопки переставляют и убирают модели, а сообщение обновляется', async () => {

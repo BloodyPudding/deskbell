@@ -50,7 +50,7 @@ export function modelsView(d: Deps): { text: string; kb: InlineKeyboard } {
   }
   kb.text('➕ Добавить', `m:add:0:${sig}`).text('🧪 Проверить', `m:test:0:${sig}`);
   if (modelsAreCustom(d)) kb.text('↩️ Сбросить', `m:reset:0:${sig}`);
-  kb.row().text('⬅️ В меню', 'n:main');
+  kb.row().text('⬅️ Настройки', 'n:settings');
   const text = [
     `🤖 Цепочка моделей (${modelsAreCustom(d) ? 'из настроек бота' : 'из .env'}), лучшая первой. Если модель не ответила, берётся следующая:`,
     ...chain.map((m, i) => `${i + 1}. ${m}`),
@@ -70,7 +70,7 @@ export async function runModelsTest(ctx: Context, d: Deps): Promise<void> {
     const r = await d.probe(id);
     lines.push(r.ok ? `✅ ${i + 1}. ${id}: ответила за ${(r.ms / 1000).toFixed(1)} с` : `❌ ${i + 1}. ${id}: ${r.error ?? 'не ответила'}`);
   }
-  await ctx.reply(lines.join('\n'), { reply_markup: new InlineKeyboard().text('🤖 К моделям', 'n:models').text('⬅️ В меню', 'n:main') });
+  await ctx.reply(lines.join('\n'), { reply_markup: new InlineKeyboard().text('🤖 К моделям', 'n:models').text('⬅️ Настройки', 'n:settings') });
 }
 
 export function registerModels(owner: Composer<Context>, d: Deps, prompt: (ctx: Context, type: 'model', text: string) => Promise<void>): void {
