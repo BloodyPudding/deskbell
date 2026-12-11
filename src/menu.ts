@@ -4,7 +4,7 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { appendFact } from './facts.ts';
 import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindow } from './checks.ts';
-import { chatMode, effectiveMode, getBusy, getMimicStyle, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, setChatNote, takeoverActive } from './app.ts';
+import { chatMode, effectiveMode, getBusy, getMediaModel, getMimicStyle, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, setChatNote, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
 import { healthLines } from './health.ts';
@@ -70,6 +70,7 @@ export function settingsView(d: Deps): { text: string; kb: InlineKeyboard } {
     .text(`🤖 Модели${attention}`, 'n:models')
     .text('🔌 Подключение и чаты', 'n:chats')
     .row()
+    .text('🎙 Голосовые и фото', 'n:media')
     .text(`ℹ️ Состояние${attention}`, 'n:status')
     .row()
     .text('⬅️ В меню', 'n:main');
@@ -81,6 +82,7 @@ export function settingsView(d: Deps): { text: string; kb: InlineKeyboard } {
     `✋ Уступка: ${yieldName(hours)}`,
     `📒 Заметок о тебе: ${facts}`,
     `🤖 Моделей в цепочке: ${getModels(d).length}`,
+    `🎙 Голосовые и фото: ${getMediaModel(d) ? 'разбираю' : 'не разбираю'}`,
     attention ? '\n⚠️ Что-то требует внимания: открой «Состояние».' : '',
   ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n');
   return { text, kb };
@@ -238,7 +240,7 @@ function statusText(d: Deps): string {
     quiet,
     `Черновиков ждёт: ${d.store.pendingDrafts().length} · передать: ${d.store.openNotes().length}`,
     `Заметок о тебе: ${d.facts().split('\n').filter((l) => l.trim()).length}`,
-    `Голосовые и фото: ${d.understand ? `разбираю моделью ${d.config.mediaModel}` : 'не разбираю, приходят черновиком с пометкой'}`,
+    `Голосовые и фото: ${getMediaModel(d) ? `разбираю моделью ${getMediaModel(d)}` : 'не разбираю, приходят черновиком с пометкой'}`,
     backupLine(d),
     ...healthLines(d),
     '',
@@ -314,6 +316,30 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
       return screen(
         ctx,
         `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\n🎭 Подражать стилю: в режиме «как я» бот видит до пяти твоих прежних коротких сообщений из любых чатов (без цифр, ссылок и @упоминаний), чтобы ловить тон. Эти фразы уходят провайдеру моделей. Сейчас: ${mimic ? 'включено' : 'выключено'}${cur === 'owner' ? '' : ' (действует только в режиме «как я»)'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы.`,
+        kb,
+      );
+    }
+
+    if (page === 'media') {
+      // MEDIA_MODEL из .env задан явно и главнее кнопки: тогда переключать нечего.
+      const fixed = d.config.mediaModel;
+      if (sub === 'toggle' && !fixed) d.store.set('media', d.store.get('media') === 'on' ? 'off' : 'on');
+      await ctx.answerCallbackQuery(sub ? { text: 'Готово' } : undefined);
+      const on = d.store.get('media') === 'on';
+      const model = getMediaModel(d);
+      const kb = new InlineKeyboard();
+      if (!fixed) kb.text(on ? '🔇 Выключить' : '🎙 Включить', 'n:media:toggle').row();
+      kb.text('⬅️ Настройки', 'n:settings');
+      const state = fixed
+        ? `включено через MEDIA_MODEL в .env: ${fixed}`
+        : model
+          ? `включено, разбирает ${model}`
+          : on
+            ? 'включено, но в цепочке нет модели Gemini: добавь её в «🤖 Модели» или задай MEDIA_MODEL в .env (например, openai или anthropic)'
+            : 'выключено';
+      return screen(
+        ctx,
+        `🎙 Голосовые и фото\n\nБез этого бот видит только пометку «[голосовое сообщение]» или «[фото]» и приносит черновик. Когда включено, бот скачивает файл и отдаёт его модели, а та расшифровывает речь или описывает картинку: тогда черновик получается по существу.\n\nСейчас: ${state}.\n\nЧто важно: файл целиком уходит провайдеру модели (для Gemini это Google). Каждое вложение — один запрос к модели. Берутся голосовые до двух минут и фото до 5 МБ, не больше трёх за раз. Ответ на голосовое или фото всегда уходит тебе черновиком: расшифровка бывает неточной.`,
         kb,
       );
     }

@@ -66,6 +66,19 @@ export function setChatNote(d: Deps, chatKey: string, note: string | undefined):
   else d.store.del(`chat:${chatKey}:note`);
 }
 
+/**
+ * Какая модель разбирает голосовые и фото. MEDIA_MODEL из .env главнее. Иначе, если владелец включил разбор кнопкой в настройках,
+ * берётся первая Gemini из цепочки: она одной моделью слушает звук и смотрит картинки. Нет такой — разбор выключен.
+ */
+export function getMediaModel(d: Deps): string | undefined {
+  if (d.config.mediaModel) return d.config.mediaModel;
+  if (d.store.get('media') !== 'on') return undefined;
+  return getModels(d).find((m) => m.startsWith('gemini:'));
+}
+
+/** Есть ли чем разбирать вложения прямо сейчас. */
+export const mediaEnabled = (d: Deps): boolean => Boolean(d.understand && getMediaModel(d));
+
 export function chatMode(d: Deps, chatKey: string): Mode | undefined {
   const v = d.store.get(`chat:${chatKey}:mode`);
   return isMode(v) ? v : undefined;

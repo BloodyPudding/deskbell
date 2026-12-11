@@ -1,7 +1,7 @@
 // Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
 import type { Api, Bot } from 'grammy';
 import { cut, inQuietHours, describeNow, pickStyleSamples, typingMs } from './checks.ts';
-import { chatMode, effectiveMode, getBusy, getChatNote, getMimicStyle, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
+import { chatMode, effectiveMode, getBusy, getChatNote, getMimicStyle, getQuiet, getSpeakAs, getTakeoverHours, mediaEnabled, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { decide } from './decide.ts';
 import type { Outcome } from './decide.ts';
@@ -158,7 +158,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       p = { key, chatId: msg.chat.id, connId, label, items: [] };
       pending.set(key, p);
     }
-    p.items.push({ msgId: msg.message_id, text, ts, media: d.understand ? mediaRef(msg) : undefined });
+    p.items.push({ msgId: msg.message_id, text, ts, media: mediaEnabled(d) ? mediaRef(msg) : undefined });
     arm(p);
   });
 
@@ -169,7 +169,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     const item = p?.items.find((i) => i.msgId === msg.message_id);
     if (item) {
       item.text = describeContent(msg);
-      item.media = d.understand ? mediaRef(msg) : undefined;
+      item.media = mediaEnabled(d) ? mediaRef(msg) : undefined;
     }
   });
 
@@ -231,7 +231,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     const api = bot.api;
     const now = d.now();
     // Файл отдаём на разбор, только если бот вообще будет отвечать в этом чате: иначе он зря уйдёт провайдеру.
-    const media = effectiveMode(d, p.key) !== 'off' && !takeoverActive(d, p.key) ? await understandMedia(api, p) : 'none';
+    const media = effectiveMode(d, p.key) !== 'off' && !takeoverActive(d, p.key) ? await understandMedia(api, p) : { state: 'none' as const, why: '' };
     const incoming = p.items.map((i) => i.text).join('\n');
     const history = d.store.history(p.key, 14);
     // Сообщения собеседника сохраняем в любом случае: и если ответ не понадобился, они нужны следующему разговору.
@@ -267,7 +267,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         // С включённым разбором любой ответ на голосовое или фото уходит черновиком: и когда разобрать удалось (расшифровка неточна),
         // и когда нет (иначе всё держалось бы на том, что модель сама выберет «hold» по пометке).
         waitingDraft: downgraded,
-        forceDraft: media === 'understood' ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : media === 'failed' ? 'голосовое или фото не удалось разобрать' : undefined,
+        forceDraft: media.state === 'understood' ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : media.state === 'failed' ? `голосовое или фото не удалось разобрать${media.why ? `: ${cut(media.why, 150)}` : ''}` : media.state === 'disabled' ? 'голосовое или фото: разбор выключен, включить можно в ⚙️ Настройки → 🎙 Голосовые и фото' : undefined,
       });
     } finally {
       stopTyping();
@@ -290,11 +290,16 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
    * Голосовые и фото вместо пометки заменяются расшифровкой или описанием. Сбой одного файла не мешает остальным:
    * тогда остаётся пометка, и модель, как и раньше, приносит черновик. Возвращает true, если хоть что-то удалось разобрать.
    */
-  async function understandMedia(api: Api, p: Pending): Promise<'none' | 'understood' | 'failed'> {
-    if (!d.understand) return 'none';
+  async function understandMedia(api: Api, p: Pending): Promise<{ state: 'none' | 'understood' | 'failed' | 'disabled'; why: string }> {
+    if (!mediaEnabled(d) || !d.understand) {
+      // Разбор не включён, а голосовое или фото пришло: молча сдаваться нельзя, владелец должен узнать почему.
+      const unparsed = p.items.some((i) => /^\[(голосовое сообщение|фото)\]/.test(i.text));
+      return { state: unparsed ? 'disabled' : 'none', why: '' };
+    }
     const items = p.items.filter((i) => i.media);
-    if (!items.length) return 'none';
+    if (!items.length) return { state: 'none', why: '' };
     let any = false;
+    let why = '';
     const started = Date.now();
     // Чат занят, пока разбираются файлы: берём не больше трёх и не дольше минуты, остальные остаются пометкой.
     for (const i of items.slice(-MEDIA_MAX_ITEMS)) {
@@ -307,11 +312,13 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         any = true;
       } catch (e) {
         // Текст файла и ответ провайдера в лог не пишем, только причину. Токен бота прячем на случай, если он попал в текст ошибки.
-        const msg = e instanceof Error ? e.message : String(e);
-        d.log(`не удалось разобрать вложение: ${d.config.token ? msg.replaceAll(d.config.token, '***') : msg}`);
+        const raw = e instanceof Error ? e.message : String(e);
+        const msg = d.config.token ? raw.replaceAll(d.config.token, '***') : raw;
+        d.log(`не удалось разобрать вложение: ${msg}`);
+        why ||= msg;
       }
     }
-    return any ? 'understood' : 'failed';
+    return { state: any ? 'understood' : 'failed', why };
   }
 
   async function act(api: Api, p: Pending, o: Outcome, incoming: string, quiet: boolean): Promise<void> {

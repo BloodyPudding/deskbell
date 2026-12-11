@@ -6,7 +6,7 @@ import { buttons, edits, lastDm, lastScreen, setup } from './helpers.ts';
 type T = ReturnType<typeof setup>;
 
 const DAILY = ['drafts', 'inbox', 'busy', 'mode', 'digest', 'log'];
-const SETTINGS = ['voice', 'quiet', 'yield', 'facts', 'models', 'chats', 'status'];
+const SETTINGS = ['voice', 'quiet', 'yield', 'facts', 'models', 'chats', 'media', 'status'];
 
 const callbacks = (payload: Record<string, unknown>) => buttons(payload).map((b) => b.callback_data);
 const pages = (list: string[]) => list.filter((c) => /^n:\w+$/.test(c)).map((c) => c.slice(2));
@@ -30,14 +30,14 @@ test('главный экран: только частое и один вход 
   for (const rare of SETTINGS) assert.ok(!main.includes(rare), `«${rare}» редкое, ему не место на главном экране`);
 });
 
-test('настройки: все семь редких разделов на месте, назад в меню', async () => {
+test('настройки: все восемь редких разделов на месте, назад в меню', async () => {
   const t = setup();
   const inner = await open(t, 'settings');
   assert.deepEqual(pages(inner).filter((p) => p !== 'main'), SETTINGS);
   assert.equal(inner.at(-1), 'n:main');
 });
 
-test('каждый из тринадцати разделов достижим: частые одним нажатием, редкие двумя', async () => {
+test('каждый из четырнадцати разделов достижим: частые одним нажатием, редкие двумя', async () => {
   const t = setup();
   const main = pages(await mainButtons(t));
   const viaSettings = pages(await open(t, 'settings'));

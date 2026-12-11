@@ -39,7 +39,7 @@ export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrid
     naturalTyping: false,
     models: ['test:model'],
     // Значения из настоящего .env разработчика в тесты не попадают.
-    mediaModel: '',
+    mediaModel: opts.understand ? 'test:media' : '',
     mimicStyle: false,
     backupDir: '',
     ...opts.overrides,

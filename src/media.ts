@@ -16,7 +16,7 @@ export interface MediaRef {
   size?: number;
 }
 
-/** Расшифровка или описание вложения; null, если разобрать не вышло или файл не подходит по размеру. */
+/** Расшифровка или описание вложения. Если разобрать нельзя, бросает ошибку с понятной причиной: она попадёт владельцу в черновик. */
 export type Understand = (api: Api, ref: MediaRef) => Promise<string | null>;
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -45,14 +45,21 @@ const VOICE_PROMPT = 'Расшифруй голосовое сообщение �
 const PHOTO_PROMPT = 'Опиши, что на изображении, одним-двумя предложениями. Если на нём есть текст, перепиши его. Верни только описание, без вступлений.';
 
 export interface UnderstandOptions {
-  /** «gemini:имя-модели» или «openai:имя-модели». */
-  model: string;
+  /** «gemini:имя-модели» или «openai:имя-модели». Функция нужна, чтобы модель выбиралась в момент разбора: владелец включает его кнопкой. */
+  model: string | (() => string | undefined);
   token: string;
   customBaseUrl?: string;
   keys?: Record<string, string | undefined>;
   fetchFn?: typeof fetch;
   log?: (message: string) => void;
   timeoutMs?: number;
+}
+
+/** Модель разбора на этот момент. Нет модели — разбор выключен. */
+function resolveModel(opts: UnderstandOptions): string {
+  const model = typeof opts.model === 'function' ? opts.model() : opts.model;
+  if (!model) throw new Error('разбор голосовых и фото выключен');
+  return model;
 }
 
 async function readJson(res: Response): Promise<unknown> {
@@ -73,7 +80,7 @@ async function readJson(res: Response): Promise<unknown> {
 
 /** Описание или расшифровка файла выбранным провайдером. Бросает ошибку, если провайдер так не умеет. */
 export async function describeBytes(ref: MediaRef, bytes: Buffer, opts: UnderstandOptions): Promise<string> {
-  const { provider, model } = parseModelId(opts.model);
+  const { provider, model } = parseModelId(resolveModel(opts));
   const key = opts.keys ? opts.keys[provider] : envKey(provider);
   const fetchFn = opts.fetchFn ?? fetch;
   const signal = AbortSignal.timeout(opts.timeoutMs ?? 40_000);
@@ -142,15 +149,18 @@ export async function describeBytes(ref: MediaRef, bytes: Buffer, opts: Understa
 export function makeUnderstand(opts: UnderstandOptions): Understand {
   const fetchFn = opts.fetchFn ?? fetch;
   return async (api, ref) => {
-    if (ref.kind === 'voice' && (ref.duration ?? 0) > MAX_VOICE_SECONDS) return null;
-    if ((ref.size ?? 0) > MAX_BYTES) return null;
+    resolveModel(opts);
+    // Причины называем прямо: они попадают в черновик владельцу, и «не вышло» без объяснения ничего не говорит.
+    if (ref.kind === 'voice' && (ref.duration ?? 0) > MAX_VOICE_SECONDS) throw new Error(`голосовое длиннее ${MAX_VOICE_SECONDS} секунд, такое не разбираю`);
+    if ((ref.size ?? 0) > MAX_BYTES) throw new Error('файл больше 5 МБ, такой не разбираю');
     const file = await api.getFile(ref.fileId);
-    if (!file.file_path) return null;
+    if (!file.file_path) throw new Error('Telegram не дал путь к файлу (возможно, файл больше 20 МБ)');
     const res = await fetchFn(`https://api.telegram.org/file/bot${opts.token}/${file.file_path}`, { signal: AbortSignal.timeout(20_000) });
     if (!res.ok) throw new Error(`Telegram не отдал файл: HTTP ${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.length > MAX_BYTES) return null;
+    if (bytes.length > MAX_BYTES) throw new Error('файл больше 5 МБ, такой не разбираю');
     const text = await describeBytes(ref, bytes, opts);
-    return text ? cut(text, 1500) : null;
+    if (!text) throw new Error(ref.kind === 'voice' ? 'в голосовом не нашлось речи' : 'модель не описала изображение');
+    return cut(text, 1500);
   };
 }

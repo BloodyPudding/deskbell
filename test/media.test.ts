@@ -89,15 +89,17 @@ test('makeUnderstand: скачивает файл у Telegram и отдаёт н
   assert.equal(f.seen[0]!.url, `https://api.telegram.org/file/bot${TOKEN}/voice/1.oga`);
 });
 
-test('makeUnderstand: длинное, тяжёлое и пустое не отправляется провайдеру', async () => {
+test('makeUnderstand: длинное, тяжёлое и пустое провайдеру не отправляется, причина названа словами', async () => {
   const f = fakeFetch({ candidates: [{ content: { parts: [{ text: 'x' }] } }] });
   const understand = makeUnderstand(opts('gemini:m', f.fetchFn, { gemini: 'gk' }));
-  assert.equal(await understand(api(), { ...voice, duration: 600 }), null);
-  assert.equal(await understand(api(), { ...photo, size: 50 * 1024 * 1024 }), null);
-  assert.equal(await understand(api(''), voice), null, 'Telegram не дал путь к файлу');
+  await assert.rejects(understand(api(), { ...voice, duration: 600 }), /голосовое длиннее 120 секунд/);
+  await assert.rejects(understand(api(), { ...photo, size: 50 * 1024 * 1024 }), /файл больше 5 МБ/);
+  await assert.rejects(understand(api(''), voice), /Telegram не дал путь к файлу/);
   assert.equal(f.seen.length, 0, 'ни одного обращения по сети');
   const empty = makeUnderstand(opts('gemini:m', fakeFetch({ candidates: [{ content: { parts: [{ text: '  ' }] } }] }).fetchFn, { gemini: 'gk' }));
-  assert.equal(await empty(api(), voice), null);
+  await assert.rejects(empty(api(), voice), /не нашлось речи/);
+  const blank = makeUnderstand(opts('gemini:m', fakeFetch({ candidates: [{ content: { parts: [{ text: '' }] } }] }).fetchFn, { gemini: 'gk' }));
+  await assert.rejects(blank(api(), photo), /не описала изображение/);
 });
 
 test('makeUnderstand: ошибка Telegram не выдаёт токен бота', async () => {
@@ -165,4 +167,33 @@ test('когда бот в этом чате молчит, файл провай
   await t2.guestSays('', voiceMsg);
   await t2.business.flush();
   assert.equal(called, 0);
+});
+
+test('сбой разбора: причина видна владельцу прямо в черновике, а не только в логе', async () => {
+  const t = setup({
+    understand: async () => {
+      throw new Error('HTTP 400: API key not valid');
+    },
+    answers: [decision({ action: 'reply', reply: 'Хорошо, передам' })],
+  });
+  await t.guestSays('', voiceMsg);
+  await t.business.flush();
+  assert.equal(t.sentTo(GUEST).length, 0);
+  assert.match(String(t.sentTo(OWNER)[0]?.payload.text), /не удалось разобрать: HTTP 400: API key not valid/);
+});
+
+test('разбор выключен, а голосовое пришло: в черновике сказано, где его включить, даже если модель хотела ответить сама', async () => {
+  const t = setup({ answers: [decision({ action: 'reply', reply: 'Хорошо, передам' })] });
+  await t.guestSays('', voiceMsg);
+  await t.business.flush();
+  assert.equal(t.sentTo(GUEST).length, 0, 'ничего не ушло без одобрения');
+  assert.match(String(t.sentTo(OWNER)[0]?.payload.text), /разбор выключен.*Голосовые и фото/);
+});
+
+test('разбор выключен, но пришёл обычный текст: подсказки про MEDIA_MODEL нет', async () => {
+  const t = setup({ answers: [decision({ action: 'reply', reply: 'Здравствуйте' })] });
+  await t.guestSays('привет');
+  await t.business.flush();
+  assert.equal(t.sentTo(GUEST).length, 1);
+  assert.equal(t.sentTo(OWNER).length, 0);
 });

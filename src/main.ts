@@ -8,7 +8,7 @@ import { makeUnderstand } from './media.ts';
 import { startScheduler } from './digest.ts';
 import { keyStatus } from './models-cmd.ts';
 import { runIdMode } from './id-mode.ts';
-import { getModels } from './app.ts';
+import { getMediaModel, getModels } from './app.ts';
 import { parseWindow } from './checks.ts';
 import { Store } from './store.ts';
 import type { Deps } from './app.ts';
@@ -47,7 +47,8 @@ const deps: Deps = {
   store,
   ask: makeAsk({ models: () => getModels(deps), customBaseUrl: config.customBaseUrl, log }),
   probe: makeProbe({ customBaseUrl: config.customBaseUrl }),
-  understand: config.mediaModel ? makeUnderstand({ model: config.mediaModel, token: config.token, customBaseUrl: config.customBaseUrl, log }) : undefined,
+  // Модель разбора выбирается в момент разбора: MEDIA_MODEL из .env или Gemini из цепочки, если владелец включил кнопкой.
+  understand: makeUnderstand({ model: () => getMediaModel(deps), token: config.token, customBaseUrl: config.customBaseUrl, log }),
   health: makeHealth(Date.now()),
   now: () => new Date(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
