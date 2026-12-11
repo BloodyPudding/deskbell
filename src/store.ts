@@ -24,12 +24,15 @@ export interface Draft {
   createdAt: number;
   /** Владелец правил текст (вручную или кнопками «Короче»/«Теплее»). */
   edited: boolean;
-  /** Бот ответил бы сам, если бы не режим черновиков: единственная причина задержки — он. По таким черновикам видно, пора ли включать «Авто». */
-  autoable: boolean;
+  /**
+   * Бот ответил бы сам, если бы не режим черновиков: единственная причина задержки — он. По таким черновикам видно, пора ли включать «Авто».
+   * 1 — держал общий режим «Черновики», 2 — режим именно этого чата при общем «Авто», 0 — не тот случай.
+   */
+  autoable: 0 | 1 | 2;
 }
 
 /** Новый черновик: признаки правки и «ответил бы сам» задаются при создании только для второго. */
-export type NewDraft = Omit<Draft, 'id' | 'status' | 'createdAt' | 'edited' | 'autoable'> & { autoable?: boolean };
+export type NewDraft = Omit<Draft, 'id' | 'status' | 'createdAt' | 'edited' | 'autoable'> & { autoable?: 0 | 1 | 2 };
 
 export interface Note {
   id: number;
@@ -168,7 +171,7 @@ export class Store {
   addDraft(d: NewDraft, now: number): number {
     const res = this.db
       .prepare('INSERT INTO drafts (chat_key, chat_id, conn_id, label, incoming, reply, reason, created_at, autoable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(d.chatKey, d.chatId, d.connId, d.label, d.incoming, d.reply, d.reason, now, d.autoable ? 1 : 0);
+      .run(d.chatKey, d.chatId, d.connId, d.label, d.incoming, d.reply, d.reason, now, d.autoable ?? 0);
     return Number(res.lastInsertRowid);
   }
 
@@ -195,9 +198,12 @@ export class Store {
       .all(since) as unknown as { chatKey: string; last: number; n: number }[];
   }
 
-  /** Меняет текст черновика и помечает его как правленный: такой уже не «ушёл как есть». */
-  setDraftReply(id: number, reply: string): void {
-    this.db.prepare('UPDATE drafts SET reply = ?, edited = 1 WHERE id = ?').run(reply, id);
+  /**
+   * Меняет текст ждущего черновика и помечает его как правленный: такой уже не «ушёл как есть».
+   * Если черновик уже отправлен или закрыт, ничего не меняет и возвращает false: переписанный текст не должен подменять то, что ушло.
+   */
+  setDraftReply(id: number, reply: string): boolean {
+    return Number(this.db.prepare("UPDATE drafts SET reply = ?, edited = 1 WHERE id = ? AND status = 'pending'").run(reply, id).changes) > 0;
   }
 
   /** Сколько отправленных за период черновиков владелец правил. */
@@ -208,12 +214,12 @@ export class Store {
   /**
    * Последние решённые владельцем (отправленные или пропущенные им) черновики «ответил бы сам», от свежих к старым.
    * Закрытые автоматически (пришёл новее или владелец написал сам) не считаются.
-   * Без chatKey — по всем чатам. Нужны, чтобы увидеть, как давно владелец одобряет их без правок.
+   * scope 1 — их держал общий режим «Черновики», 2 — режим одного чата. Без chatKey — по всем чатам. Нужны, чтобы увидеть, как давно владелец одобряет их без правок.
    */
-  recentAutoable(limit: number, chatKey?: string): { status: DraftStatus; edited: boolean }[] {
+  recentAutoable(limit: number, scope: 1 | 2, chatKey?: string): { status: DraftStatus; edited: boolean }[] {
     const rows = this.db
-      .prepare(`SELECT status, edited FROM drafts WHERE autoable = 1 AND auto_closed = 0 AND status IN ('sent', 'skipped') ${chatKey === undefined ? '' : 'AND chat_key = ?'} ORDER BY id DESC LIMIT ?`)
-      .all(...(chatKey === undefined ? [limit] : [chatKey, limit])) as unknown as { status: DraftStatus; edited: number }[];
+      .prepare(`SELECT status, edited FROM drafts WHERE autoable = ? AND auto_closed = 0 AND status IN ('sent', 'skipped') ${chatKey === undefined ? '' : 'AND chat_key = ?'} ORDER BY id DESC LIMIT ?`)
+      .all(...(chatKey === undefined ? [scope, limit] : [scope, chatKey, limit])) as unknown as { status: DraftStatus; edited: number }[];
     return rows.map((r) => ({ status: r.status, edited: r.edited === 1 }));
   }
 
@@ -292,6 +298,6 @@ function toDraft(r: Record<string, unknown>): Draft {
     status: String(r.status) as DraftStatus,
     createdAt: Number(r.created_at),
     edited: Number(r.edited) === 1,
-    autoable: Number(r.autoable) === 1,
+    autoable: (Number(r.autoable) === 1 ? 1 : Number(r.autoable) === 2 ? 2 : 0) as 0 | 1 | 2,
   };
 }

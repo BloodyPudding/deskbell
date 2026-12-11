@@ -69,6 +69,6 @@ export const config = {
   backupDir: process.env.BACKUP_DIR?.trim() ?? '',
   backupHour: num(process.env.BACKUP_HOUR, 4),
   backupKeep: num(process.env.BACKUP_KEEP, 7),
-  dbPath: process.env.DB_PATH ?? join(root, 'data', 'deskbell.db'),
-  factsPath: process.env.FACTS_PATH ?? join(root, 'data', 'facts.md'),
+  dbPath: process.env.DB_PATH || join(root, 'data', 'deskbell.db'),
+  factsPath: process.env.FACTS_PATH || join(root, 'data', 'facts.md'),
 };

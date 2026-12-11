@@ -37,7 +37,7 @@ export function draftText(d: Draft, header = '📝 Черновик'): string {
 export async function offerDraft(
   api: Api,
   deps: Deps,
-  input: { chatKey: string; chatId: number; connId: string; label: string; incoming: string; reply: string; reason: string; autoable?: boolean },
+  input: { chatKey: string; chatId: number; connId: string; label: string; incoming: string; reply: string; reason: string; autoable?: 0 | 1 | 2 },
   loud?: boolean,
 ): Promise<number> {
   const id = deps.store.addDraft(input, deps.now().getTime());
@@ -99,12 +99,13 @@ export async function suggestAuto(api: Api, deps: Deps, draftId: number): Promis
   let text: string;
   let keyboard: InlineKeyboard;
   if (globalMode(deps) === 'auto' && chatMode(deps, draft.chatKey) === 'draft') {
-    if (cleanStreak(deps.store.recentAutoable(CHAT_STREAK, draft.chatKey)) < CHAT_STREAK) return false;
+    if (draft.autoable !== 2 || cleanStreak(deps.store.recentAutoable(CHAT_STREAK, 2, draft.chatKey)) < CHAT_STREAK) return false;
     scope = `suggest:chat:${draft.chatKey}`;
     text = `💡 В чате «${draft.label}» последние ${CHAT_STREAK} черновиков ты отправил без единой правки. Если хочешь, чтобы бот отвечал ему сам там, где безопасно, верни ему общий режим. Цены, встречи и обещания всё равно придут тебе черновиком.`;
     keyboard = new InlineKeyboard().text('🤖 Пусть отвечает сам', `c:inherit:${draft.chatKey}`);
   } else if (globalMode(deps) === 'draft') {
-    if (cleanStreak(deps.store.recentAutoable(GLOBAL_STREAK)) < GLOBAL_STREAK) return false;
+    // Считаем только то, что держал общий режим: черновики из чатов со своим ограничением от включения «Авто» не изменятся.
+    if (draft.autoable !== 1 || cleanStreak(deps.store.recentAutoable(GLOBAL_STREAK, 1)) < GLOBAL_STREAK) return false;
     scope = 'suggest:global';
     text = `💡 Последние ${GLOBAL_STREAK} черновиков, которые бот сам отправил бы, ты отправил без правок. Можно включить «Авто»: бот сам отвечает там, где ответ ни к чему не обязывает. Цены, встречи и обещания всё равно приходят тебе черновиком, а режим можно вернуть в любой момент.`;
     keyboard = new InlineKeyboard().text('🤖 Включить Авто', 'n:mode:auto');
@@ -112,7 +113,9 @@ export async function suggestAuto(api: Api, deps: Deps, draftId: number): Promis
     return false;
   }
   if (now - Number(deps.store.get(scope) ?? 0) < RESUGGEST_MS) return false;
+  // Метку «уже предлагали» ставим, только если сообщение дошло: иначе подсказка пропала бы на неделю впустую.
+  const sent = await notifyOwner(api, deps, text, { keyboard });
+  if (sent === undefined) return false;
   deps.store.set(scope, String(now));
-  await notifyOwner(api, deps, text, { keyboard });
   return true;
 }

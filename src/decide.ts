@@ -57,6 +57,8 @@ export interface DecideInput {
   capReached: boolean;
   /** Если задано, ответ в любом случае уходит черновиком с этой причиной (например, разбор голосового по расшифровке). */
   forceDraft?: string;
+  /** Режим «Авто» понижен до черновиков только потому, что в чате уже ждёт другой черновик: это не «режим черновиков» и в учёт одобрений не идёт. */
+  waitingDraft?: boolean;
 }
 
 // Решение «ответить, задержать или промолчать» должно быть устойчивым: на одно и то же сообщение модель не должна отвечать по-разному.
@@ -92,7 +94,7 @@ export async function decide(input: DecideInput): Promise<Outcome> {
 
   const holdReasons: string[] = [];
   if (d.action === 'hold') holdReasons.push(d.reason || 'модель просит твоего одобрения');
-  if (input.mode === 'draft') holdReasons.push('включён режим черновиков');
+  if (input.mode === 'draft') holdReasons.push(input.waitingDraft ? 'в этом чате уже ждёт другой черновик' : 'включён режим черновиков');
   if (input.forceDraft) holdReasons.push(input.forceDraft);
   if (input.capReached) holdReasons.push('много автоответов в этом чате за час');
   if (invented.length) holdReasons.push(`в ответе есть то, чего не было в переписке и заметках: ${invented.join(', ')}`);
@@ -100,7 +102,7 @@ export async function decide(input: DecideInput): Promise<Outcome> {
 
   // «Ответил бы сам»: модель сказала reply, проверки ничего не нашли, и держит ответ только режим черновиков.
   // По таким черновикам видно, пора ли включать «Авто»; все остальные (цена, встреча, выдумка) на одобрение должны уходить всегда.
-  const autoable = d.action === 'reply' && holdReasons.length === 1 && input.mode === 'draft';
+  const autoable = d.action === 'reply' && holdReasons.length === 1 && input.mode === 'draft' && !input.waitingDraft;
   if (holdReasons.length) return { kind: 'draft', reply: stripFinalPeriod(reply), why: holdReasons.join('; '), relay: d.relay, model, autoable };
   return { kind: 'send', parts: splitBurst(reply).map(stripFinalPeriod), relay: d.relay, model };
 }

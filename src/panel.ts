@@ -109,7 +109,8 @@ export async function rewriteDraft(d: Deps, id: number, kind: 'short' | 'warm'):
   // Ссылки доверяем только тем, что уже были в одобренном ответе или в заметках, но не тем, что написал собеседник.
   const invented = inventedClaims(text, [draft.incoming, draft.reply, d.facts()].join('\n'), [draft.reply, d.facts()].join('\n'));
   if (invented.length) return { ok: false, error: `модель добавила то, чего не было: ${invented.join(', ')}. Оставил прежний текст` };
-  d.store.setDraftReply(id, text);
+  // Пока модель думала, черновик могли отправить или закрыть: тогда текст не подменяем.
+  if (!d.store.setDraftReply(id, text)) return { ok: false, error: 'с этим черновиком уже что-то сделали' };
   return { ok: true };
 }
 

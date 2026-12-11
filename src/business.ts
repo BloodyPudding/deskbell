@@ -1,7 +1,7 @@
 // Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
 import type { Api, Bot } from 'grammy';
 import { cut, inQuietHours, describeNow, pickStyleSamples, typingMs } from './checks.ts';
-import { effectiveMode, getBusy, getChatNote, getMimicStyle, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
+import { chatMode, effectiveMode, getBusy, getChatNote, getMimicStyle, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { decide } from './decide.ts';
 import type { Outcome } from './decide.ts';
@@ -241,7 +241,8 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     if (mode === 'off') return;
     // В этом чате уже ждёт черновик: новое сообщение продолжает тот же разговор, и сам бот отвечать поверх него не должен.
     const waiting = hasWaitingDraft(p.key);
-    if (waiting && mode === 'auto') mode = 'draft';
+    const downgraded = waiting && mode === 'auto';
+    if (downgraded) mode = 'draft';
     if (takeoverActive(d, p.key)) {
       d.store.addEvent({ ts: now.getTime(), chatKey: p.key, label: p.label, kind: 'takeover', model: '', reason: `ты недавно писал в этом чате сам, бот молчит до ${getTakeoverHours(d)} ч (вернуть: панель чата)` });
       return;
@@ -265,6 +266,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         capReached,
         // С включённым разбором любой ответ на голосовое или фото уходит черновиком: и когда разобрать удалось (расшифровка неточна),
         // и когда нет (иначе всё держалось бы на том, что модель сама выберет «hold» по пометке).
+        waitingDraft: downgraded,
         forceDraft: media === 'understood' ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : media === 'failed' ? 'голосовое или фото не удалось разобрать' : undefined,
       });
     } finally {
@@ -337,7 +339,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
         await alert(api, p, incoming, o.why, quiet);
         return;
       case 'draft':
-        await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.reply, reason: o.why, autoable: o.autoable });
+        await offerDraft(api, d, { chatKey: p.key, chatId: p.chatId, connId: p.connId, label: p.label, incoming, reply: o.reply, reason: o.why, autoable: o.autoable ? (chatMode(d, p.key) === 'draft' ? 2 : 1) : 0 });
         return;
       case 'send': {
         const conn = conns.get(p.connId);

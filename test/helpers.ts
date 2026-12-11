@@ -18,7 +18,7 @@ export interface Call {
 export const decision = (d: { action: string; reply?: string; reason?: string; relay?: string }) =>
   JSON.stringify({ action: d.action, reply: d.reply ?? '', reason: d.reason ?? '', relay: d.relay ?? '' });
 
-export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrides?: Partial<Config>; connUser?: number; facts?: string; now?: () => Date; understand?: Deps['understand'] } = {}) {
+export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrides?: Partial<Config>; connUser?: number; facts?: string; now?: () => Date; understand?: Deps['understand']; failSendIf?: (payload: Record<string, unknown>) => boolean } = {}) {
   const store = new Store();
   const calls: Call[] = [];
   const asked: { system: string; user: string; temperature?: number }[] = [];
@@ -65,6 +65,7 @@ export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrid
       return { ok: true, result: { id: 'c1', user: { id: opts.connUser ?? OWNER, is_bot: false, first_name: 'Владелец' }, user_chat_id: OWNER, date: 1, is_enabled: true, rights: { can_reply: true, can_read_messages: true } } } as never;
     }
     if (method === 'sendMessage') {
+      if (opts.failSendIf?.(payload as Record<string, unknown>)) return { ok: false, error_code: 500, description: 'нет связи' } as never;
       return { ok: true, result: { message_id: ++msgId, date: 1, chat: { id: (payload as { chat_id: number }).chat_id, type: 'private' } } } as never;
     }
     return { ok: true, result: true } as never;

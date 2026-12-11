@@ -253,9 +253,16 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
   registerPanel(owner, d, (ctx, key) => prompt(ctx, d, 'chatnote', 'Напиши пару слов об этом человеке одним сообщением, например: клиент, оплатил консультацию. Без имени и контактов: заметка уходит модели, когда она отвечает именно ему.', undefined, key));
 
   owner.callbackQuery('x:cancel', async (ctx) => {
+    // Отмена возвращает туда, откуда пришёл вопрос: из настроек в настройки, из панели чата в панель, остальное в меню.
+    let aw: { type?: AwaitType; key?: string } = {};
+    try {
+      aw = JSON.parse(d.store.get('await') ?? '{}') as typeof aw;
+    } catch {
+      // битое значение: просто вернёмся в меню
+    }
     d.store.del('await');
     await ctx.answerCallbackQuery({ text: 'Отменил' });
-    const v = mainView(d);
+    const v = aw.type === 'chatnote' && aw.key ? panelView(d, aw.key) : aw.type === 'fact' || aw.type === 'quiet' || aw.type === 'model' ? settingsView(d) : mainView(d);
     await screen(ctx, v.text, v.kb);
   });
 

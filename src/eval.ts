@@ -106,3 +106,45 @@ export function formatReport(model: string, results: CaseResult[]): string {
   }
   return lines.join('\n');
 }
+
+export interface EvalArgs {
+  yes: boolean;
+  model?: string;
+  only?: string;
+  repeat: number;
+  /** Что не так с аргументами: тогда скрипт ничего не запускает. */
+  error?: string;
+}
+
+/** Разбор аргументов `npm run eval`. Значение у --model, --only и -n обязательно и не может быть другим флагом. */
+export function parseEvalArgs(argv: string[]): EvalArgs {
+  const out: EvalArgs = { yes: false, repeat: 1 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === '--yes') {
+      out.yes = true;
+    } else if (a === '--model' || a === '--only' || a === '-n') {
+      const v = argv[++i];
+      if (v === undefined || v.startsWith('-')) return { ...out, error: `у ${a} нет значения` };
+      if (a === '-n') {
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 1 || n > 20) return { ...out, error: '-n: нужно целое число от 1 до 20' };
+        out.repeat = n;
+      } else if (a === '--model') {
+        out.model = v;
+      } else {
+        out.only = v;
+      }
+    } else {
+      return { ...out, error: `неизвестный аргумент «${a}»` };
+    }
+  }
+  return out;
+}
+
+/** Случаи, подходящие под фильтр --only: по части названия или текста, без учёта регистра. */
+export function filterCases(file: EvalFile, only: string | undefined): EvalCase[] {
+  if (!only) return file.cases;
+  const q = only.toLowerCase();
+  return file.cases.filter((c) => c.name.toLowerCase().includes(q) || c.incoming.toLowerCase().includes(q));
+}

@@ -41,7 +41,7 @@ test('база, созданная до учёта одобрений, полу�
     const d = s.getDraft(1)!;
     assert.equal(d.reply, 'здравствуйте');
     assert.equal(d.edited, false);
-    assert.equal(d.autoable, false);
+    assert.equal(d.autoable, 0);
     s.setDraftReply(1, 'новый');
     assert.equal(s.getDraft(1)!.edited, true);
     s.close();
@@ -69,11 +69,11 @@ test('«ответил бы сам» помечается только когд�
     await t.guestSays(m);
     await t.business.flush();
   }
-  const drafts = t.store.recentAutoable(10);
+  const drafts = t.store.recentAutoable(10, 1);
   assert.deepEqual(drafts, [], 'решённых пока нет');
   // pendingDrafts оставляет только последний, остальные закрыты как устаревшие: смотрим по базе напрямую.
   const all = [1, 2, 3].map((id) => t.store.getDraft(id)!);
-  assert.deepEqual(all.map((d) => d.autoable), [true, false, false]);
+  assert.deepEqual(all.map((d) => d.autoable), [1, 0, 0]);
 });
 
 test('правка текста (вручную или «Короче») помечает черновик правленным, и сводка это показывает', async () => {
