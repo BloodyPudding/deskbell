@@ -90,8 +90,11 @@ test('планировщик: до нужного часа ждёт, после 
 });
 
 test('сбой копии: причина запоминается, владельцу один раз в день приходит предупреждение', async () => {
-  const s = sandbox({ backupDir: '/proc/нельзя-писать/копии' });
+  const s = sandbox();
   try {
+    // Каталог «внутри файла»: ENOTDIR на любой системе. Путь вроде /proc/x/y на Linux заставляет mkdirSync крутиться бесконечно.
+    writeFileSync(join(s.root, 'файл'), 'это файл, а не каталог');
+    s.t.deps.config.backupDir = join(s.root, 'файл', 'копии');
     const timer = startBackups(s.t.bot, s.t.deps);
     await new Promise((r) => setTimeout(r, 200));
     clearInterval(timer);
