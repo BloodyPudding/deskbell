@@ -56,8 +56,14 @@ export function stripThinking(raw: string): string {
     .trim();
 }
 
-function envKey(provider: string): string | undefined {
+export function envKey(provider: string): string | undefined {
   return process.env[`${provider.toUpperCase()}_API_KEY`] || undefined;
+}
+
+/** Адрес OpenAI-совместимого чата провайдера, или undefined, если провайдер другой (anthropic) или неизвестный. */
+export function chatSpec(provider: string, customBaseUrl?: string): { url: string; keyless?: boolean; extra?: object } | undefined {
+  if (provider === 'custom') return customBaseUrl ? { url: `${customBaseUrl.replace(/\/+$/, '')}/chat/completions`, keyless: true } : undefined;
+  return OPENAI_COMPATIBLE[provider];
 }
 
 async function callModel(req: AskRequest, id: string, opts: ChainOptions): Promise<string> {

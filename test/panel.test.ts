@@ -13,7 +13,7 @@ test('/start bizChat<id> открывает панель с режимами д�
   await t.ownerSays(`/start bizChat${GUEST}`);
   const dm = lastDm(t);
   assert.match(String(dm.text), /Чат: Аня/);
-  assert.deepEqual(buttons(dm).map((b) => b.callback_data), [`c:inherit:${GUEST}`, `c:draft:${GUEST}`, `c:off:${GUEST}`, `b:${GUEST}`]);
+  assert.deepEqual(buttons(dm).map((b) => b.callback_data), [`c:inherit:${GUEST}`, `c:draft:${GUEST}`, `c:off:${GUEST}`, `b:${GUEST}`, `c:note:${GUEST}`]);
   assert.match(buttons(dm)[0]!.text, /^• /); // сейчас «как общий»
 });
 

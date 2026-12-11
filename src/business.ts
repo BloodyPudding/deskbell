@@ -1,16 +1,20 @@
 // Входящие сообщения личного аккаунта: Telegram присылает их боту как business_message.
 import type { Api, Bot } from 'grammy';
-import { cut, inQuietHours, describeNow, typingMs } from './checks.ts';
-import { effectiveMode, getBusy, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
+import { cut, inQuietHours, describeNow, pickStyleSamples, typingMs } from './checks.ts';
+import { effectiveMode, getBusy, getChatNote, getMimicStyle, getQuiet, getSpeakAs, getTakeoverHours, notifyOwner, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { decide } from './decide.ts';
 import type { Outcome } from './decide.ts';
 import { offerDraft } from './drafts.ts';
+import { mediaRef } from './media.ts';
+import type { MediaRef } from './media.ts';
 
 interface Item {
   msgId: number;
   text: string;
   ts: number;
+  /** Голосовое или фото, которое можно разобрать моделью (если включён MEDIA_MODEL). */
+  media?: MediaRef;
 }
 
 interface Pending {
@@ -151,7 +155,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       p = { key, chatId: msg.chat.id, connId, label, items: [] };
       pending.set(key, p);
     }
-    p.items.push({ msgId: msg.message_id, text, ts });
+    p.items.push({ msgId: msg.message_id, text, ts, media: d.understand ? mediaRef(msg) : undefined });
     arm(p);
   });
 
@@ -160,7 +164,10 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     const msg = ctx.editedBusinessMessage;
     const p = pending.get(String(msg.chat.id));
     const item = p?.items.find((i) => i.msgId === msg.message_id);
-    if (item) item.text = describeContent(msg);
+    if (item) {
+      item.text = describeContent(msg);
+      item.media = d.understand ? mediaRef(msg) : undefined;
+    }
   });
 
   // Удалили до ответа — отвечать не на что.
@@ -220,6 +227,8 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     ownerWrote.delete(p.key);
     const api = bot.api;
     const now = d.now();
+    // Файл отдаём на разбор, только если бот вообще будет отвечать в этом чате: иначе он зря уйдёт провайдеру.
+    const viaMedia = effectiveMode(d, p.key) !== 'off' && !takeoverActive(d, p.key) ? await understandMedia(api, p) : false;
     const incoming = p.items.map((i) => i.text).join('\n');
     const history = d.store.history(p.key, 14);
     // Сообщения собеседника сохраняем в любом случае: и если ответ не понадобился, они нужны следующему разговору.
@@ -235,19 +244,23 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
       return;
     }
 
-    const capReached = d.store.countBotSince(p.key, now.getTime() - 3_600_000) >= d.config.maxRepliesPerHour;
+    const capReached = d.store.countRepliesSince(p.key, now.getTime() - 3_600_000) >= d.config.maxRepliesPerHour;
     const quiet = inQuietHours(getQuiet(d), now, d.config.timezone);
+    const speakAs = getSpeakAs(d);
+    // Манера владельца: только в режиме «как я» и только если он это включил. Образцы — его прежние короткие сообщения без цифр и ссылок.
+    const styleSamples = speakAs === 'owner' && getMimicStyle(d) ? pickStyleSamples(d.store.recentOwnerTexts(60, now.getTime() - d.config.historyDays * 86_400_000)) : undefined;
     // Пока модель думает, собеседник видит «печатает…». Только в режиме «Авто»: в «Черновиках» бот ничего не отправит.
     const stopTyping = mode === 'auto' ? startTyping(api, p) : () => {};
     let outcome: Outcome;
     try {
       outcome = await decide({
         ask: d.ask,
-        prompt: { speakAs: getSpeakAs(d), ownerName: d.config.ownerName, now: describeNow(now, d.config.timezone), busy: getBusy(d), quiet, facts: d.facts() },
+        prompt: { speakAs, ownerName: d.config.ownerName, now: describeNow(now, d.config.timezone), busy: getBusy(d), quiet, facts: d.facts(), chatNote: getChatNote(d, p.key), styleSamples },
         history,
         incoming,
         mode,
         capReached,
+        forceDraft: viaMedia ? 'ответ построен по расшифровке голосового или описанию фото: модель могла ошибиться' : undefined,
       });
     } finally {
       stopTyping();
@@ -264,6 +277,28 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
 
     if ('relay' in outcome && outcome.relay) d.store.addNote(p.key, p.label, outcome.relay, now.getTime());
     await act(api, p, outcome, incoming, quiet);
+  }
+
+  /**
+   * Голосовые и фото вместо пометки заменяются расшифровкой или описанием. Сбой одного файла не мешает остальным:
+   * тогда остаётся пометка, и модель, как и раньше, приносит черновик. Возвращает true, если хоть что-то удалось разобрать.
+   */
+  async function understandMedia(api: Api, p: Pending): Promise<boolean> {
+    if (!d.understand) return false;
+    let any = false;
+    for (const i of p.items) {
+      if (!i.media) continue;
+      try {
+        const t = await d.understand(api, i.media);
+        if (!t) continue;
+        i.text = i.media.kind === 'voice' ? `[голосовое сообщение, расшифровка: «${t}»]` : i.text.replace('[фото]', `[фото: ${t}]`);
+        any = true;
+      } catch (e) {
+        // Текст файла и ответ провайдера в лог не пишем, только причину.
+        d.log(`не удалось разобрать вложение: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return any;
   }
 
   async function act(api: Api, p: Pending, o: Outcome, incoming: string, quiet: boolean): Promise<void> {

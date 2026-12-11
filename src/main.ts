@@ -1,7 +1,9 @@
 import { config } from './config.ts';
 import { createBot, ALLOWED_UPDATES } from './bot.ts';
 import { makeFacts } from './facts.ts';
-import { makeAsk, makeProbe } from './llm.ts';
+import { makeAsk, makeProbe, parseModelId } from './llm.ts';
+import { startBackups } from './backup.ts';
+import { makeUnderstand } from './media.ts';
 import { startScheduler } from './digest.ts';
 import { keyStatus } from './models-cmd.ts';
 import { runIdMode } from './id-mode.ts';
@@ -26,6 +28,14 @@ if (!config.ownerId) {
 }
 if (config.quietHours && !parseWindow(config.quietHours)) fatal(`QUIET_HOURS=«${config.quietHours}» не разобрать, нужен вид 23:00-08:00`);
 
+if (config.mediaModel) {
+  try {
+    parseModelId(config.mediaModel);
+  } catch (e) {
+    fatal(`MEDIA_MODEL: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 const store = new Store(config.dbPath);
 const pruned = store.prune(Date.now() - config.historyDays * 86_400_000);
 if (pruned) log(`удалено старых сообщений: ${pruned}`);
@@ -36,6 +46,7 @@ const deps: Deps = {
   store,
   ask: makeAsk({ models: () => getModels(deps), customBaseUrl: config.customBaseUrl, log }),
   probe: makeProbe({ customBaseUrl: config.customBaseUrl }),
+  understand: config.mediaModel ? makeUnderstand({ model: config.mediaModel, token: config.token, customBaseUrl: config.customBaseUrl, log }) : undefined,
   now: () => new Date(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   log,
@@ -46,6 +57,7 @@ for (const line of keyStatus(config.models)) if (line.startsWith('❌') || line.
 
 const { bot, business } = createBot(deps);
 const timer = startScheduler(bot, deps);
+const backupTimer = startBackups(bot, deps);
 
 let stopping = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -53,6 +65,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return;
     stopping = true;
     clearInterval(timer);
+    clearInterval(backupTimer);
     // Ответы, которые ждут окна склейки, доводим до конца: иначе они пропадут при перезапуске.
     void business.flush().finally(() => bot.stop());
   });

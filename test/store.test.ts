@@ -22,14 +22,27 @@ test('prune удаляет старое и не трогает ждущие че
   assert.equal(s.getDraft(done), undefined);
 });
 
-test('счётчик автоответов за период', () => {
+test('счётчик автоответов считает ответы по журналу, а не части сообщений', () => {
   const s = new Store();
-  s.addMessage('c', 'bot', 'a', 100);
-  s.addMessage('c', 'bot', 'b', 200);
-  s.addMessage('c', 'them', 'c', 200);
-  s.addMessage('d', 'bot', 'x', 200);
-  assert.equal(s.countBotSince('c', 150), 1);
-  assert.deepEqual(s.countsSince(0), { them: 1, bot: 3, owner: 0 });
+  // Один ответ ушёл тремя сообщениями, второй ответ владелец одобрил черновиком: в журнале он не «reply».
+  for (const ts of [100, 100, 100, 200]) s.addMessage('c', 'bot', 'часть', ts);
+  s.addEvent({ ts: 100, chatKey: 'c', label: 'Аня', kind: 'reply', model: 'm', reason: '' });
+  s.addEvent({ ts: 200, chatKey: 'c', label: 'Аня', kind: 'draft', model: 'm', reason: 'цена' });
+  s.addEvent({ ts: 200, chatKey: 'd', label: 'Боб', kind: 'reply', model: 'm', reason: '' });
+  assert.equal(s.countRepliesSince('c', 0), 1);
+  assert.equal(s.countRepliesSince('c', 150), 0);
+  assert.equal(s.countRepliesSince('d', 150), 1);
+  assert.deepEqual(s.countsSince(0), { them: 0, bot: 4, owner: 0 });
+});
+
+test('recentOwnerTexts: только слова владельца, свежие первыми, не старше границы', () => {
+  const s = new Store();
+  s.addMessage('a', 'owner', 'старое', 10);
+  s.addMessage('a', 'owner', 'раз', 100);
+  s.addMessage('b', 'them', 'чужое', 150);
+  s.addMessage('b', 'owner', 'два', 200);
+  assert.deepEqual(s.recentOwnerTexts(10, 50), ['два', 'раз']);
+  assert.deepEqual(s.recentOwnerTexts(1, 50), ['два']);
 });
 
 test('kv: запись, чтение, удаление, удаление по префиксу', () => {

@@ -4,15 +4,15 @@ import type { Composer, Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import { appendFact } from './facts.ts';
 import { cut, describeNow, inQuietHours, normalizeWindow, parseUntil, parseWindow } from './checks.ts';
-import { chatMode, effectiveMode, getBusy, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, takeoverActive } from './app.ts';
+import { chatMode, effectiveMode, getBusy, getMimicStyle, getModels, getQuiet, getSpeakAs, getTakeoverHours, globalMode, notifyOwner, setChatNote, takeoverActive } from './app.ts';
 import type { Deps } from './app.ts';
 import { digestText } from './digest.ts';
 import { draftKeyboard, draftText } from './drafts.ts';
 import { addModels, chainSig, keyStatus, modelsView, registerModels } from './models-cmd.ts';
-import { registerPanel } from './panel.ts';
+import { panelView, registerPanel } from './panel.ts';
 import type { Mode } from './config.ts';
 
-export type AwaitType = 'busy' | 'fact' | 'model' | 'edit' | 'quiet';
+export type AwaitType = 'busy' | 'fact' | 'model' | 'edit' | 'quiet' | 'chatnote';
 
 const YIELD_PRESETS: Record<string, number> = { off: 0, m30: 0.5, h2: 2, h6: 6 };
 
@@ -63,8 +63,8 @@ export async function screen(ctx: Context, text: string, kb: InlineKeyboard): Pr
 }
 
 /** Просит у владельца текст: следующее его сообщение обработает handleAwaitedText. */
-export async function prompt(ctx: Context, d: Deps, type: AwaitType, text: string, id?: number): Promise<void> {
-  d.store.set('await', JSON.stringify({ type, id }));
+export async function prompt(ctx: Context, d: Deps, type: AwaitType, text: string, id?: number, key?: string): Promise<void> {
+  d.store.set('await', JSON.stringify({ type, id, key }));
   await screen(ctx, text, new InlineKeyboard().text('✖ Отмена', 'x:cancel'));
 }
 
@@ -73,7 +73,7 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
   const raw = d.store.get('await');
   if (!raw) return false;
   d.store.del('await');
-  let aw: { type: AwaitType; id?: number };
+  let aw: { type: AwaitType; id?: number; key?: string };
   try {
     aw = JSON.parse(raw) as typeof aw;
   } catch {
@@ -99,6 +99,11 @@ export async function handleAwaitedText(ctx: Context, d: Deps, text: string): Pr
     }
     d.store.set('quiet', window);
     await ctx.reply(`Тихие часы: ${window} (${d.config.timezone}).`, { reply_markup: new InlineKeyboard().text('🌙 К тихим часам', 'n:quiet').text('⬅️ В меню', 'n:main') });
+  } else if (aw.type === 'chatnote') {
+    if (!aw.key) return false;
+    setChatNote(d, aw.key, cut(value.replace(/\s*\n\s*/g, ' '), 300));
+    const v = panelView(d, aw.key);
+    await ctx.reply(`Записал. Бот увидит это, отвечая именно этому человеку.\n\n${v.text}`, { reply_markup: v.kb });
   } else if (aw.type === 'model') {
     const res = addModels(d, value);
     const v = modelsView(d);
@@ -175,6 +180,15 @@ export async function chatsText(ctx: Context, d: Deps): Promise<string> {
   return lines.join('\n');
 }
 
+function backupLine(d: Deps): string {
+  if (!d.config.backupDir) return 'Резервные копии: не настроены (BACKUP_DIR)';
+  const error = d.store.get('backup_error');
+  if (error) return `⚠️ Резервная копия не удалась: ${cut(error, 120)}`;
+  const last = Number(d.store.get('backup_last') ?? 0);
+  if (!last) return `Резервные копии: ещё не делались, первая после ${d.config.backupHour}:00`;
+  return `Резервная копия: ${new Intl.DateTimeFormat('ru-RU', { timeZone: d.config.timezone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(last)}`;
+}
+
 function statusText(d: Deps): string {
   const now = d.now();
   const window = getQuiet(d);
@@ -190,6 +204,8 @@ function statusText(d: Deps): string {
     quiet,
     `Черновиков ждёт: ${d.store.pendingDrafts().length} · передать: ${d.store.openNotes().length}`,
     `Заметок о тебе: ${d.facts().split('\n').filter((l) => l.trim()).length}`,
+    `Голосовые и фото: ${d.understand ? `разбираю моделью ${d.config.mediaModel}` : 'не разбираю, приходят черновиком с пометкой'}`,
+    backupLine(d),
     '',
     'Модели по порядку:',
     ...chain.map((m, i) => `  ${i + 1}. ${m}`),
@@ -199,7 +215,7 @@ function statusText(d: Deps): string {
 
 export function registerMenu(owner: Composer<Context>, d: Deps): void {
   registerModels(owner, d, (ctx, type, text) => prompt(ctx, d, type, text));
-  registerPanel(owner, d);
+  registerPanel(owner, d, (ctx, key) => prompt(ctx, d, 'chatnote', 'Напиши пару слов об этом человеке одним сообщением, например: клиент, оплатил консультацию. Без имени и контактов: заметка уходит модели, когда она отвечает именно ему.', undefined, key));
 
   owner.callbackQuery('x:cancel', async (ctx) => {
     d.store.del('await');
@@ -235,17 +251,21 @@ export function registerMenu(owner: Composer<Context>, d: Deps): void {
 
     if (page === 'voice') {
       if (sub === 'secretary' || sub === 'owner') d.store.set('speakas', sub);
+      if (sub === 'style') d.store.set('style', getMimicStyle(d) ? 'off' : 'on');
       await ctx.answerCallbackQuery(sub ? { text: 'Готово' } : undefined);
       const cur = getSpeakAs(d);
+      const mimic = getMimicStyle(d);
       const mark = (v: string) => (v === cur ? '• ' : '');
       const kb = new InlineKeyboard()
         .text(`${mark('secretary')}🤝 Секретарь`, 'n:voice:secretary')
         .text(`${mark('owner')}🙋 Как я`, 'n:voice:owner')
         .row()
+        .text(`🎭 Подражать стилю: ${mimic ? 'вкл' : 'выкл'}`, 'n:voice:style')
+        .row()
         .text('⬅️ В меню', 'n:main');
       return screen(
         ctx,
-        `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы. Бот не знает твоего стиля, у него только твои заметки.`,
+        `🗣 Как бот говорит с людьми\n\n🤝 Секретарь: представляется секретарём, о тебе говорит в третьем лице («владелец занят, я передам»).\n🙋 Как я: пишет от первого лица, будто это ты («сейчас занят, отвечу позже»). Если собеседник прямо спросит, человек ли это, бот не станет отрицать, что это автоответчик.\n\nСейчас: ${cur === 'owner' ? 'как я' : 'секретарь'}.\n\n🎭 Подражать стилю: в режиме «как я» бот видит до пяти твоих прежних коротких сообщений из любых чатов (без цифр, ссылок и @упоминаний), чтобы ловить тон. Эти фразы уходят провайдеру моделей. Сейчас: ${mimic ? 'включено' : 'выключено'}${cur === 'owner' ? '' : ' (действует только в режиме «как я»)'}.\n\nСовет: в режиме «как я» сначала оставь «Черновики» и посмотри, как звучат ответы.`,
         kb,
       );
     }

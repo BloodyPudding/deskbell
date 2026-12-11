@@ -5,6 +5,7 @@ import { cut, inQuietHours, parseWindow } from './checks.ts';
 import type { config, Mode } from './config.ts';
 import { PROVIDERS, parseModelId } from './llm.ts';
 import type { Ask, Probe } from './llm.ts';
+import type { Understand } from './media.ts';
 import type { Store } from './store.ts';
 
 export type Config = typeof config;
@@ -14,6 +15,8 @@ export interface Deps {
   store: Store;
   ask: Ask;
   probe: Probe;
+  /** Расшифровка голосовых и описание фото. Нет — вложения остаются пометкой и уходят черновиком. */
+  understand?: Understand;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
   log: (message: string) => void;
@@ -42,6 +45,22 @@ export type SpeakAs = 'secretary' | 'owner';
 export function getSpeakAs(d: Deps): SpeakAs {
   const v = d.store.get('speakas');
   return v === 'secretary' || v === 'owner' ? v : d.config.speakAs;
+}
+
+/** Подражать ли манере владельца в режиме «как я»: выбор в меню главнее .env. */
+export function getMimicStyle(d: Deps): boolean {
+  const v = d.store.get('style');
+  return v === 'on' ? true : v === 'off' ? false : d.config.mimicStyle;
+}
+
+/** Заметка владельца об одном собеседнике («клиент», «мама»). Имён в ней быть не должно: она уходит в модель. */
+export function getChatNote(d: Deps, chatKey: string): string | undefined {
+  return d.store.get(`chat:${chatKey}:note`) || undefined;
+}
+
+export function setChatNote(d: Deps, chatKey: string, note: string | undefined): void {
+  if (note?.trim()) d.store.set(`chat:${chatKey}:note`, note.trim());
+  else d.store.del(`chat:${chatKey}:note`);
 }
 
 export function chatMode(d: Deps, chatKey: string): Mode | undefined {

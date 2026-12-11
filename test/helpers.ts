@@ -18,13 +18,13 @@ export interface Call {
 export const decision = (d: { action: string; reply?: string; reason?: string; relay?: string }) =>
   JSON.stringify({ action: d.action, reply: d.reply ?? '', reason: d.reason ?? '', relay: d.relay ?? '' });
 
-export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrides?: Partial<Config>; connUser?: number; facts?: string; now?: () => Date } = {}) {
+export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrides?: Partial<Config>; connUser?: number; facts?: string; now?: () => Date; understand?: Deps['understand'] } = {}) {
   const store = new Store();
   const calls: Call[] = [];
-  const asked: { system: string; user: string }[] = [];
+  const asked: { system: string; user: string; temperature?: number }[] = [];
   const answers = [...(opts.answers ?? [])];
   const ask: Ask = async (req) => {
-    asked.push({ system: req.system, user: req.user });
+    asked.push({ system: req.system, user: req.user, temperature: req.temperature });
     const text = answers.shift();
     return text === undefined ? null : { text, model: 'test:model' };
   };
@@ -38,12 +38,17 @@ export function setup(opts: { probe?: Deps['probe']; answers?: string[]; overrid
     coalesceMs: 60_000, // сами склеиваем через flush()
     naturalTyping: false,
     models: ['test:model'],
+    // Значения из настоящего .env разработчика в тесты не попадают.
+    mediaModel: '',
+    mimicStyle: false,
+    backupDir: '',
     ...opts.overrides,
   };
   const deps: Deps = {
     config: cfg,
     store,
     ask,
+    understand: opts.understand,
     probe: opts.probe ?? (async () => ({ ok: true, ms: 1200 })),
     now: opts.now ?? (() => NOW),
     sleep: async () => {},

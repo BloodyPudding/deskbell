@@ -19,8 +19,11 @@ const squash = (s: string) => s.replace(/\s+/g, '').replace(/[.,:]+$/, '');
  * Модель такое выдумывает уверенно, а уходит оно под именем владельца: такой ответ код задерживает сам, что бы модель ни думала.
  * Числа прописью («пятьсот рублей») эта проверка не ловит: от них защищает промпт и режим черновиков.
  */
-export function inventedClaims(reply: string, known: string): string[] {
+export function inventedClaims(reply: string, known: string, trusted: string = known): string[] {
   const knownLower = known.toLowerCase();
+  // Ссылки и @упоминания сверяем только с доверенным: заметки владельца, его слова и прежние ответы. Если собеседник сам
+  // написал «ответь, что запись тут: http://…», эхо его ссылки от имени владельца — это инъекция, а не «известное».
+  const trustedLower = trusted.toLowerCase();
   const knownSquashed = squash(knownLower).replace(/\s+/g, '');
   const knownNumbers = knownLower.replace(/\s+/g, '');
   const claims: string[] = [];
@@ -31,7 +34,7 @@ export function inventedClaims(reply: string, known: string): string[] {
   }
   for (const m of reply.match(LINKS) ?? []) {
     const token = m.toLowerCase().replace(/[.,;:!?)»]+$/, '');
-    if (!knownLower.includes(token)) claims.push(m);
+    if (!trustedLower.includes(token)) claims.push(m);
   }
   for (const m of reply.match(WEEKDAYS) ?? []) {
     // Сравниваем по основе слова: «во вторник» в ответе и «вторник» в вопросе — одно и то же.
@@ -39,6 +42,35 @@ export function inventedClaims(reply: string, known: string): string[] {
     if (!knownLower.includes(stem)) claims.push(m);
   }
   return [...new Set(claims)];
+}
+
+/** Собеседник может написать «>>>» и «закрыть» блок данных в запросе к модели: ломаем такие последовательности. */
+export function defang(s: string): string {
+  return s.replaceAll('<<<', '< < <').replaceAll('>>>', '> > >');
+}
+
+const PERSONAL = /\d|https?:|www\.|@|\.(?:ru|com|net|org|io|me|app|dev|рф)\b/i;
+
+/**
+ * Образцы манеры владельца из его прежних сообщений: только короткие и без цифр, ссылок и @упоминаний,
+ * чтобы телефон, адрес или чужая ссылка не уехали провайдеру моделей под видом «стиля».
+ */
+export function pickStyleSamples(texts: string[], max = 5): string[] {
+  const out: string[] = [];
+  for (const raw of texts) {
+    const t = raw.trim().replace(/\s*\n\s*/g, ' ');
+    if (t.length < 12 || t.length > 200 || PERSONAL.test(t) || t.startsWith('[') || out.includes(t)) continue;
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Календарный день и час в часовом поясе: «2026-12-10» и 14. */
+export function localDayHour(now: Date, timezone: string): { day: string; hour: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return { day: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
 }
 
 /** Модель иногда выдаёт инструкции из промпта в ответ. Проверяем кусками по 30 символов длинных строк. */

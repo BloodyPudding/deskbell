@@ -60,6 +60,15 @@ export const config = {
   naturalTyping: process.env.NATURAL_TYPING !== 'false',
   // Час (по TIMEZONE), когда приходит сводка за день. Пусто — только по кнопке «Сводка».
   digestHour: process.env.DIGEST_HOUR?.trim() ? num(process.env.DIGEST_HOUR, 21) : undefined,
+  // Модель, которая расшифровывает голосовые и описывает фото: «gemini:модель» или «openai:модель». Пусто — не разбирать,
+  // вложения приходят черновиком с пометкой. Файл при этом уходит провайдеру, поэтому включается только явно.
+  mediaModel: process.env.MEDIA_MODEL?.trim() ?? '',
+  // Брать образцы манеры из прежних сообщений владельца (режим «как я»). Стартовое значение, в меню главнее.
+  mimicStyle: process.env.MIMIC_STYLE === 'true',
+  // Каталог резервных копий базы и заметок. Пусто — копий нет.
+  backupDir: process.env.BACKUP_DIR?.trim() ?? '',
+  backupHour: num(process.env.BACKUP_HOUR, 4),
+  backupKeep: num(process.env.BACKUP_KEEP, 7),
   dbPath: process.env.DB_PATH ?? join(root, 'data', 'deskbell.db'),
   factsPath: process.env.FACTS_PATH ?? join(root, 'data', 'facts.md'),
 };

@@ -1,5 +1,5 @@
 // Хранилище в SQLite (встроенный node:sqlite): переписка, черновики, заметки «передать владельцу» и мелкие настройки.
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, backup } from 'node:sqlite';
 
 export type Role = 'them' | 'bot' | 'owner';
 
@@ -108,12 +108,26 @@ export class Store {
     return rows.reverse();
   }
 
-  /** Сколько раз бот сам ответил в этом чате с момента since: предохранитель от перепалки. */
-  countBotSince(chatKey: string, since: number): number {
+  /**
+   * Сколько раз бот сам ответил в этом чате с момента since: предохранитель от перепалки. Считаем ответы по журналу,
+   * а не строки переписки: один ответ уходит несколькими сообщениями, а черновики, одобренные владельцем, не в счёт.
+   */
+  countRepliesSince(chatKey: string, since: number): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_key = ? AND role = 'bot' AND ts >= ?")
+      .prepare("SELECT COUNT(*) AS n FROM events WHERE chat_key = ? AND kind = 'reply' AND ts >= ?")
       .get(chatKey, since) as { n: number };
     return row.n;
+  }
+
+  /** Недавние тексты самого владельца из всех чатов, от свежих к старым. Нужны образцам его манеры. */
+  recentOwnerTexts(limit: number, since: number): string[] {
+    const rows = this.db.prepare("SELECT text FROM messages WHERE role = 'owner' AND ts >= ? ORDER BY ts DESC, id DESC LIMIT ?").all(since, limit) as unknown as { text: string }[];
+    return rows.map((r) => r.text);
+  }
+
+  /** Согласованная копия базы в файл: можно делать, пока бот работает. */
+  async backupTo(path: string): Promise<void> {
+    await backup(this.db, path);
   }
 
   countsSince(since: number): Record<Role, number> {
