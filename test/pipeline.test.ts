@@ -325,3 +325,14 @@ test('точка в конце сообщения не ставится, мно�
   await t.business.flush();
   assert.deepEqual(t.sentTo(GUEST).map((c) => c.payload.text), ['Привет. Я на связи', 'Скоро отвечу...']);
 });
+
+test('собеседник сыплет по слову: сразу после ответа бот ждёт тишины дольше, но не бесконечно', async () => {
+  const { waitDelay } = await import('../src/business.ts');
+  const c = 8_000;
+  const f = 30_000;
+  assert.equal(waitDelay(c, f, undefined, 0, 0), c, 'бот ещё не отвечал: обычное окно');
+  assert.equal(waitDelay(c, f, 1_000, 5_000, 10_000), f, 'только что ответил: длинное окно');
+  assert.equal(waitDelay(c, f, 1_000, 5_000, 1_000 + 120_000), c, 'ответ давно: снова обычное окно');
+  assert.equal(waitDelay(c, f, 1_000, 5_000, 80_000), 15_000, 'потолок 90 с с первого сообщения пачки укорачивает ожидание');
+  assert.equal(waitDelay(c, f, 1_000, 5_000, 200_000 - 100_000), c, 'потолок прошёл: не ниже обычного окна');
+});

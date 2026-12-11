@@ -23,8 +23,14 @@ interface Pending {
   connId: string;
   label: string;
   items: Item[];
+  /** Когда начали собирать пачку: от этого считается потолок ожидания. */
+  since: number;
   timer?: ReturnType<typeof setTimeout>;
 }
+
+/** Столько после ответа бота держится удлинённое окно ожидания, и столько максимум пачка копится от первого сообщения. */
+const FOLLOWUP_WINDOW_MS = 120_000;
+const MAX_HOLD_MS = 90_000;
 
 const MEDIA_MAX_ITEMS = 3;
 const MEDIA_MAX_MS = 60_000;
@@ -75,6 +81,15 @@ export interface Business {
   flush: () => Promise<void>;
 }
 
+/**
+ * Сколько ждать тишины перед ответом. Сразу после нашего ответа собеседник часто досыпает по слову, и на каждое слово
+ * отвечать не нужно: окно растёт до `followUpMs`. Потолок (`MAX_HOLD_MS` с первого сообщения пачки) не даёт тянуть бесконечно.
+ */
+export function waitDelay(coalesceMs: number, followUpMs: number, lastAnswerAt: number | undefined, since: number, now: number): number {
+  if (lastAnswerAt === undefined || now - lastAnswerAt >= FOLLOWUP_WINDOW_MS) return coalesceMs;
+  return Math.max(coalesceMs, Math.min(followUpMs, since + MAX_HOLD_MS - now));
+}
+
 export function registerBusiness(bot: Bot, d: Deps): Business {
   const conns = new Map<string, Conn>();
   const pending = new Map<string, Pending>();
@@ -83,6 +98,8 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
   const running = new Set<string>();
   // Чаты, где владелец написал сам, пока бот ещё готовил ответ: этот ответ уже не нужен, даже если уступка выключена.
   const ownerWrote = new Set<string>();
+  // Когда бот в последний раз ответил или принёс черновик в чате: если собеседник сыплет по слову, второй ответ ждёт тишины подольше.
+  const lastAnswerAt = new Map<string, number>();
 
   /** Есть ли в чате свежий черновик, который владелец ещё не обработал (старше суток уже не отправить, он не считается). */
   const hasWaitingDraft = (chatKey: string): boolean => d.store.pendingDrafts().some((x) => x.chatKey === chatKey && d.now().getTime() - x.createdAt < 23 * 3_600_000);
@@ -155,7 +172,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
     d.store.set(`label:${key}`, label);
     let p = pending.get(key);
     if (!p) {
-      p = { key, chatId: msg.chat.id, connId, label, items: [] };
+      p = { key, chatId: msg.chat.id, connId, label, items: [], since: d.now().getTime() };
       pending.set(key, p);
     }
     p.items.push({ msgId: msg.message_id, text, ts, media: mediaEnabled(d) ? mediaRef(msg) : undefined });
@@ -188,8 +205,11 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
 
   function arm(p: Pending): void {
     clearTimeout(p.timer);
-    p.timer = setTimeout(() => track(run(p.key)), d.config.coalesceMs);
+    p.timer = setTimeout(() => track(run(p.key)), waitMs(p));
   }
+
+  /** Сколько ждать тишины перед ответом: см. `waitDelay`. */
+  const waitMs = (p: Pending): number => waitDelay(d.config.coalesceMs, d.config.followUpMs, lastAnswerAt.get(p.key), p.since, d.now().getTime());
 
   /** Владелец написал в чат сам: бот отменяет свой ответ и молчит там, пока разговор не затихнет. */
   function takeover(key: string, text: string, ts: number): void {
@@ -284,6 +304,7 @@ export function registerBusiness(bot: Bot, d: Deps): Business {
 
     if ('relay' in outcome && outcome.relay) d.store.addNote(p.key, p.label, outcome.relay, now.getTime());
     await act(api, p, outcome, incoming, quiet);
+    if (outcome.kind === 'send' || outcome.kind === 'draft') lastAnswerAt.set(p.key, d.now().getTime());
   }
 
   /**
